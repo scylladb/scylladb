@@ -334,7 +334,8 @@ Available options
      - Maximum nesting depth of a type in a client statement. Collections, tuples, vectors and
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
-       those types. A type nested much deeper can crash a node.
+       those types. A type nested much deeper can crash a node. ``RESTORE TABLE`` may also need
+       the higher limit, to restore a table with such types.
    * - ``lsa_background_reclaim_goal_in_mb``
      - integer
      - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
@@ -498,3 +499,89 @@ node's own value on every node it applies to:
        stays in the list can change only its credentials, and one that a keyspace uses cannot be
        removed. See :ref:`Configuring Object Storage <admin-object-storage-cql>`. Without a
        stored value, each node uses its ``scylla.yaml`` list.
+   * - ``continuous_backup_enabled``
+     - boolean
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Back up the table continuously, so that it can be restored to any point in time within
+       ``continuous_backup_retention_seconds`` (point-in-time recovery), with
+       :ref:`RESTORE TABLE <restore-table-statement>`. If the table already existed, it can be restored
+       only to a time after its first snapshot was backed up, usually a few seconds after this option is set.
+       After the option is disabled, or the table is dropped, the table can still be restored to a time before that.
+       Only a table of a keyspace
+       that uses tablets, has ``durable_writes = true``, is not strongly consistent and does not keep its
+       SSTables in object storage can have it, and
+       not a counter table, a table with the ``logstor`` storage engine, a materialized view, an index, a
+       CDC log table or a ``$paxos`` table of lightweight transactions. Setting ``true`` at ``TABLE``
+       scope for any other table is rejected; a ``KEYSPACE`` or ``CLUSTER`` value skips such tables.
+       The statement then returns a warning that lists them (except views, indexes, CDC log tables and ``$paxos`` tables).
+       Setting ``true`` at any scope is rejected while ``continuous_backup_location`` is unset.
+       While a table is backed up, setting ``durable_writes = false`` for its keyspace is
+       rejected. A
+       table created with the DynamoDB API stores ``false`` at ``TABLE`` scope, so it is backed up only
+       once ``UpdateContinuousBackups`` enables it.
+       Setting ``true`` at ``KEYSPACE`` or ``TABLE`` scope also needs the ``MODIFY`` permission on
+       ``ALL OBJECT STORAGE``.
+       Default: ``false``.
+   * - ``continuous_backup_retention_seconds``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - How far back, in seconds, a table with ``continuous_backup_enabled`` can be restored.
+       Setting it at ``KEYSPACE`` or ``TABLE`` scope also needs the ``MODIFY`` permission on
+       ``ALL OBJECT STORAGE``.
+       The retention of a keyspace or a table can only be shorter than the cluster's: if it is longer,
+       the statement returns a warning, and the cluster's is used.
+       Range: 1 to 315360000 (ten years). Default: ``3024000`` (35 days).
+   * - ``continuous_backup_location``
+     - text
+     - ``CLUSTER``
+     - Where continuous backups are stored, as a JSON object:
+       ``{"endpoint": "<name>", "bucket": "<bucket>", "prefix": "<prefix>"}``. ``endpoint`` is the
+       name of an entry of ``object_storage_endpoints``; ``prefix`` is optional. Several clusters can
+       have the same location, because each writes to a directory of its own in it. The name of the
+       directory has the cluster's name, the time when the cluster first set a location, and a random
+       number, for example ``mycluster-2027-01-02T0412Z-7f3a9c12``. To see it, use the REST API call
+       ``GET /storage_service/continuous_backup/status``. Still, a different ``prefix`` for each
+       cluster makes it easier to find the backup of a cluster that was lost. A location whose
+       endpoint is not in that list is rejected, and while the location is set, so is removing its
+       endpoint from the list. While ``continuous_backup_enabled`` is ``true`` at any scope, the location
+       cannot be changed or removed. When it is changed or removed, the nodes first upload to the old
+       location what they still did not upload. This can take a few seconds, and if it fails, the
+       statement returns a warning. The location is stored in a compact form, with the members in this
+       order and without an empty ``prefix``.
+       In this version it cannot be set for a keyspace or a table, because the commit logs of all
+       tables are stored together, and so are their backups.
+   * - ``continuous_backup_sealing_seconds``
+     - integer
+     - ``CLUSTER``
+     - How often, in seconds, each node uploads the new writes of the tables with
+       ``continuous_backup_enabled``. If a node is lost, the writes that only it had and did not
+       upload yet are missing from the backup. The object storage usually charges for each upload:
+       a node with such writes makes at least two uploads in this time, so a smaller value costs
+       more. The schemas of these tables are also saved in the object storage this often, if they
+       changed. They are needed only if the whole cluster is lost.
+       Range: 5 to 3600. Default: ``120``.
+   * - ``continuous_backup_snapshot_interval_seconds``
+     - integer
+     - ``CLUSTER``
+     - How often, in seconds, a snapshot is taken of the tables with ``continuous_backup_enabled``, and
+       uploaded. Only data that was not uploaded with an earlier snapshot is uploaded. A restore
+       starts from a snapshot, and then writes again what was written after it. So a longer interval
+       makes restores slower, but may need less storage. It does not change the times that a table can
+       be restored to.
+       Range: 60 to 604800 (a week). Default: ``1800`` (30 minutes).
+   * - ``continuous_backup_max_pending_mb``
+     - integer
+     - ``CLUSTER``
+     - How much disk space, in megabytes, each node can use for commit log files that are only kept
+       because they were not uploaded yet, for example while the object storage is unreachable.
+       This is the limit of the whole node, and is divided equally between its shards.
+       When a shard's part is used up, its commit log cannot free its space, and writes to this
+       shard eventually stop until uploading succeeds.
+       Default: ``0``, which means a tenth of the disk.
+
+Uploading the commit log has the same priority as writing it, because if uploading does not keep up,
+writes eventually stop. For the same reason, the options in ``scylla.yaml`` that limit the disk
+throughput of background work, such as
+:ref:`backup_io_throughput_mb_per_sec <confprop_backup_io_throughput_mb_per_sec>` and
+:ref:`maintenance_io_throughput_mb_per_sec <confprop_maintenance_io_throughput_mb_per_sec>`, do not
+limit it.

@@ -12,7 +12,9 @@
 
 #include <fmt/format.h>
 
+#include "db/commitlog/replay_position.hh"
 #include "schema/schema_fwd.hh"
+#include "mutation/timestamp.hh"
 #include "dht/token.hh"
 #include "locator/host_id.hh"
 #include "sstables/types.hh"
@@ -26,6 +28,9 @@ class chunked_vector;
 namespace db {
 
 using is_downloaded = bool_class<class is_downloaded_tag>;
+
+// The id of one run of a cluster backup.
+using backup_run_id = utils::tagged_uuid<struct backup_run_id_tag>;
 
 enum class snapshot_state : uint8_t {
     unknown,
@@ -195,6 +200,50 @@ struct snapshot_node_entry {
 struct snapshot_entries {
     utils::chunked_vector<snapshot_sstable_entry> sstables;
     std::vector<snapshot_tablet_entry> tablets;
+    // The latest write in the sstables, if there is any.
+    std::optional<api::timestamp_type> max_timestamp;
+};
+
+// What a node records so that a point-in-time restore can start from its
+// snapshot of a table. See db/pitr/base_cut.hh.
+struct snapshot_node_cut {
+    // For each shard of the node, where in its commitlog are the writes that
+    // the snapshot may not have: all of them are after this position.
+    std::vector<replay_position> positions;
+    // The number of the first archive object that can have such writes. Unset if
+    // this isn't known. See db::pitr::commitlog_cut.
+    std::optional<uint64_t> first_object;
+    // A time after the snapshot's sstables were chosen, by the node's clock.
+    // Compaction may have already dropped data that was deleted before it.
+    db_clock::time_point cut_time;
+    // The latest write in the snapshot, if there is any.
+    std::optional<api::timestamp_type> max_timestamp;
+    // When the table was last truncated, if it was.
+    std::optional<db_clock::time_point> truncated_at;
+
+    bool operator==(const snapshot_node_cut& o) const noexcept = default;
+};
+
+struct snapshot_cut {
+    // The nodes that were in the cluster. Each has to record its cut, also if
+    // it has no replica of the table, because it may have had one before.
+    std::unordered_set<locator::host_id> members;
+    // The nodes that had already left the cluster, or were excluded from it and
+    // can't return. All that they wrote is from before the snapshot.
+    std::unordered_set<locator::host_id> left;
+    std::unordered_map<locator::host_id, snapshot_node_cut> nodes;
+    // The start of the period of continuous backup that the table was in (see
+    // db::pitr::backup_period). It was read before the nodes cut their
+    // commitlogs, so if this period is still open, the snapshot is from it.
+    std::optional<api::timestamp_type> period_start;
+
+    bool is_complete() const {
+        return std::ranges::all_of(members, [this] (const locator::host_id& host) { return nodes.contains(host); });
+    }
+    // Whether a restore can start from the snapshot.
+    bool can_be_base() const {
+        return !nodes.empty() && is_complete() && std::ranges::all_of(nodes, [] (const auto& node) { return node.second.first_object.has_value(); });
+    }
 };
 
 } // namespace db

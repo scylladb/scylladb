@@ -987,7 +987,7 @@
          "operations":[
             {
                "method":"POST",
-               "summary":"Starts copying SSTables from a designated bucket in object storage to a specified keyspace",
+               "summary":"Starts copying SSTables from a designated bucket in object storage to a specified keyspace. With point_in_time, restores instead a table that has continuous backup into a new table, and returns the id of a task that every node knows",
                "type":"string",
                "nickname":"tablet_aware_restore",
                "produces":[
@@ -1004,7 +1004,7 @@
                   },
                   {
                      "name":"table",
-                     "description":"Name of a table to copy SSTables to",
+                     "description":"Name of a table to copy SSTables to. With point_in_time, the table must not exist, and is created by the restore",
                      "required":true,
                      "allowMultiple":false,
                      "type":"string",
@@ -1012,8 +1012,16 @@
                   },
                   {
                      "name":"snapshot",
-                     "description":"Name of the snapshot to restore from",
-                     "required":true,
+                     "description":"Name of the snapshot to restore from. Required, unless point_in_time is used. With point_in_time it is rarely needed: it is the automatic snapshot of continuous backup to begin the restore with, for example if a later one is damaged. By default, the best one is chosen",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  },
+                  {
+                     "name":"point_in_time",
+                     "description":"Restore the state that the table had at this time, from its continuous backup: a number of seconds since the Unix epoch, an ISO 8601 date and time with a time zone (its + must be encoded as %2B), or 'latest'. Both can have a fraction of a second. source_keyspace and source_table are then the table that was backed up",
+                     "required":false,
                      "allowMultiple":false,
                      "type":"string",
                      "paramType":"query"
@@ -1045,8 +1053,8 @@
                   },
                   {
                      "name":"backup_source_location",
-                     "description":"Array of backup location objects, exactly one entry per datacenter the keyspace replicates to. An entry without 'manifests' restores a backup made with /storage_service/tablets/backup: the manifest is found by the snapshot name.",
-                     "required":true,
+                     "description":"Array of backup location objects, exactly one entry per datacenter the keyspace replicates to. An entry without 'manifests' restores a backup made with /storage_service/tablets/backup: the manifest is found by the snapshot name. With point_in_time it is optional, and can only be continuous_backup_location.",
+                     "required":false,
                      "allowMultiple":false,
                      "type":"array",
                      "items":{
@@ -1864,6 +1872,73 @@
                "summary":"Returns whether the storage service is starting or not",
                "type":"boolean",
                "nickname":"is_starting",
+               "produces":[
+                  "application/json"
+               ],
+               "parameters":[
+               ]
+            }
+         ]
+      },
+      {
+         "path":"/storage_service/tablets/restorable_range",
+         "operations":[
+            {
+               "method":"GET",
+               "summary":"Lists the tables that have continuous backup, and those that had it when they were dropped, with the times that each can be restored to by /storage_service/tablets/restore with point_in_time",
+               "type":"array",
+               "items":{
+                  "type":"restorable_range"
+               },
+               "nickname":"get_restorable_range",
+               "produces":[
+                  "application/json"
+               ],
+               "parameters":[
+                  {
+                     "name":"keyspace",
+                     "description":"List only the tables of this keyspace",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  },
+                  {
+                     "name":"table",
+                     "description":"List only this table",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "path":"/storage_service/continuous_backup/status",
+         "operations":[
+            {
+               "method":"GET",
+               "summary":"Shows how far the backup of the commitlog is behind in each live node, for tables with continuous backup (point-in-time recovery). The metrics scylla_pitr_* have the same numbers",
+               "type":"continuous_backup_status",
+               "nickname":"get_continuous_backup_status",
+               "produces":[
+                  "application/json"
+               ],
+               "parameters":[
+               ]
+            }
+         ]
+      },
+      {
+         "path":"/storage_service/continuous_backup/sync",
+         "operations":[
+            {
+               "method":"POST",
+               "summary":"Uploads everything that was written to this node until now, in tables with continuous backup (point-in-time recovery), without waiting for the next interval. On the group0 leader, also saves the last changes of the schemas of these tables. Returns when it is done",
+               "type":"void",
+               "nickname":"continuous_backup_sync",
                "produces":[
                   "application/json"
                ],
@@ -4241,6 +4316,112 @@
             "target_pow2_tablet_count":{
                "type":"long",
                "description":"The target pow2 tablet count (0 if not converging)"
+            }
+         }
+      },
+      "restorable_times":{
+         "id":"restorable_times",
+         "description":"A range of times that a table can be restored to, including both of these times",
+         "properties":{
+            "earliest":{
+               "type":"string",
+               "description":"The earliest time, as an ISO 8601 date and time with microseconds"
+            },
+            "latest":{
+               "type":"string",
+               "description":"The latest time, in the same format"
+            }
+         }
+      },
+      "restorable_range":{
+         "id":"restorable_range",
+         "description":"The times that a table can be restored to, from its continuous backup. There may be gaps between earliest and latest, which only ranges shows. If the table can't be restored to any time, it has no earliest and latest",
+         "properties":{
+            "keyspace":{
+               "type":"string",
+               "description":"The keyspace name"
+            },
+            "table":{
+               "type":"string",
+               "description":"The table name"
+            },
+            "earliest":{
+               "type":"string",
+               "description":"The earliest time, as an ISO 8601 date and time with microseconds"
+            },
+            "latest":{
+               "type":"string",
+               "description":"The latest time, in the same format"
+            },
+            "ranges":{
+               "type":"array",
+               "items":{
+                  "type":"restorable_times"
+               },
+               "description":"All the times that the table can be restored to, from the oldest. There is more than one range if there are times between earliest and latest that it can't be restored to, for example because its continuous backup was disabled for some time"
+            },
+            "table_id":{
+               "type":"string",
+               "description":"The table ID. Tables that existed at different times may have the same name"
+            },
+            "dropped":{
+               "type":"string",
+               "description":"When the table was dropped, in the same format. Missing if it exists"
+            }
+         }
+      },
+      "continuous_backup_node_status":{
+         "id":"continuous_backup_node_status",
+         "description":"The state of the continuous backup of one node",
+         "properties":{
+            "host_id":{
+               "type":"string",
+               "description":"The host ID"
+            },
+            "active":{
+               "type":"boolean",
+               "description":"Whether there is anything to back up"
+            },
+            "archived_until":{
+               "type":"string",
+               "description":"Everything that was written to the node before this time was uploaded. An ISO 8601 date and time. Missing if the node is not active, or did not upload anything since it started"
+            },
+            "lag_seconds":{
+               "type":"double",
+               "description":"How long ago archived_until was. Missing if archived_until is"
+            },
+            "pending_bytes":{
+               "type":"long",
+               "description":"How much of the commitlog waits to be uploaded"
+            },
+            "last_error":{
+               "type":"string",
+               "description":"The last error in uploading since the node started, also if a later attempt succeeded. Missing if there was none"
+            },
+            "last_error_time":{
+               "type":"string",
+               "description":"When last_error happened, as an ISO 8601 date and time"
+            }
+         }
+      },
+      "continuous_backup_status":{
+         "id":"continuous_backup_status",
+         "description":"The state of the continuous backup of the live nodes",
+         "properties":{
+            "latest_restorable_time":{
+               "type":"string",
+               "description":"The latest time that tables could be restored to if all the live nodes were lost now, as an ISO 8601 date and time. While they are up, a table can be restored to the present. Missing if nothing is backed up yet"
+            },
+            "location":{
+               "type":"backup_location",
+               "description":"Where this cluster is backed up. The prefix includes the directory that this cluster chose for itself, so this is what is needed to find the backup if the cluster is lost. Missing if continuous_backup_location is not set"
+            },
+            "nodes":{
+               "type":"array",
+               "items":{
+                  "type":"continuous_backup_node_status"
+               },
+               "description":"The live nodes"
             }
          }
       },

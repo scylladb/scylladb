@@ -17,9 +17,11 @@
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/on_internal_error.hh>
+#include <seastar/core/shared_future.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
+#include <seastar/util/defer.hh>
 #include "db/snapshot-ctl.hh"
 #include "db/snapshot/backup_task.hh"
 #include "db/snapshot/cluster_backup.hh"
@@ -57,13 +59,13 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         _delete_expired_snapshots = delete_expired_snapshots();
     }
     ser::snapshot_backup_rpc_verbs::register_backup_snapshot_sstables(&_ms, [this] (table_id table_id, sstring tag, sstring endpoint, sstring bucket, sstring prefix,
-            dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move) {
+            dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, rpc::optional<backup_run_id> run_id) {
         auto location = snapshot_dc_location{
             .endpoint = std::move(endpoint),
             .bucket = std::move(bucket),
             .prefix = std::move(prefix),
         };
-        return backup_sstables(table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move);
+        return backup_sstables(table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move, run_id);
     });
     ser::snapshot_backup_rpc_verbs::register_clear_snapshot_directory(&_ms, [this] (sstring tag) {
         // An empty tag would match every snapshot on the node.
@@ -72,11 +74,21 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         }
         return clear_snapshot(std::move(tag), {}, "");
     });
+    ser::snapshot_backup_rpc_verbs::register_stop_snapshot_backup(&_ms, [this] (backup_run_id run_id) {
+        return stop_sstables_backups(run_id);
+    });
 }
 
 future<> snapshot_ctl::stop() {
+    // Abort the running uploads, because the unregistration of their verb waits for them.
+    _stopping = true;
+    co_await _sstables_backups.for_each_gently([] (sstables_backup& backup) {
+        snap_log.info("Stopping the uploads of a backup, because the node shuts down");
+        backup.as.request_abort();
+    });
     co_await ser::snapshot_backup_rpc_verbs::unregister_backup_snapshot_sstables(&_ms);
     co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_directory(&_ms);
+    co_await ser::snapshot_backup_rpc_verbs::unregister_stop_snapshot_backup(&_ms);
     co_await disable_all_operations();
     co_await _task_manager_module->stop();
 }
@@ -481,6 +493,22 @@ future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstr
     co_return co_await snapshot::start_global_backup(*this, static_pointer_cast<tasks::task_manager::module>(_task_manager_module), tag, std::move(ks_tables), std::move(named_tables), std::move(locations), move_files);
 }
 
+future<> snapshot_ctl::wait_for_task(tasks::task_id id, abort_source& as) {
+    const auto& tasks = _task_manager_module->get_local_tasks();
+    const auto it = tasks.find(id);
+    if (it == tasks.end()) {
+        throw tasks::task_manager::task_not_found(id);
+    }
+    const auto task = it->second;
+    const auto abort_task = as.subscribe([&] () noexcept { task->abort(); });
+    if (as.abort_requested()) {
+        task->abort();
+    }
+    shared_future<> ended(task->done().handle_exception([] (std::exception_ptr) {}));
+    co_await ended.get_future(as);
+    co_await task->done();
+}
+
 future<std::vector<db::snapshot::backup_location_info>>
 snapshot_ctl::list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag) {
     co_return co_await with_gate(_ops, [&]() -> future<std::vector<db::snapshot::backup_location_info>> {
@@ -492,16 +520,58 @@ snapshot_ctl::list_global_backups(std::vector<snapshot_dc_location> locations, s
 }
 
 future<>
-snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move) {
+snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, std::optional<backup_run_id> run_id) {
     // Backups are created and run on shard 0
     if (this_shard_id() != 0) {
         co_return co_await container().invoke_on(0, [&](auto& local) {
-            return local.backup_sstables(table_id, tag, location, first_token, last_token, sstable_ids, use_move);
+            return local.backup_sstables(table_id, tag, location, first_token, last_token, sstable_ids, use_move, run_id);
         });
     }
 
+    // Another shard can forward a request after stop() aborted the running uploads.
+    if (_stopping) {
+        throw abort_requested_exception();
+    }
+
+    // The stop of the backup follows this request on the same connection. So add the backup to the
+    // list before the first suspension on shard 0: then the stop finds it.
+    auto backup = _sstables_backups.emplace(run_id);
+    snap_log.info("Got backup request for snapshot {}, backup {}, table {}, sstables {} ({}:{}) -> {}", tag, run_id ? fmt::to_string(*run_id) : "without an id",
+            table_id, sstable_ids, first_token, last_token, location);
     co_await coroutine::switch_to(_config.backup_sched_group);
-    co_await snapshot::backup_sstables(*this, table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move);
+
+    // Another backup of the same snapshot may still upload the same files: a
+    // user started the backup twice, or its coordinator died and the backup was
+    // started again. Wait for it, and then back up only what it didn't.
+    auto& as = backup.get().as;
+    const auto key = fmt::format("{} {} {}", tag, table_id, location);
+    const auto stop_waiting = as.subscribe([this] () noexcept { _upload_ended.broadcast(); });
+    bool waited = false;
+    while (_uploading.contains(key)) {
+        as.check();
+        if (!waited) {
+            snap_log.info("Another backup already uploads snapshot {}, table {} to {}, waiting for it", tag, table_id, location);
+            waited = true;
+        }
+        co_await _upload_ended.wait();
+    }
+    _uploading.insert(key);
+    const auto ended = defer([&] () noexcept {
+        _uploading.erase(key);
+        _upload_ended.broadcast();
+    });
+    co_await snapshot::backup_sstables(*this, table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move, as, waited);
+}
+
+future<> snapshot_ctl::stop_sstables_backups(backup_run_id run_id) {
+    return container().invoke_on(0, [run_id] (snapshot_ctl& snap) {
+        return snap._sstables_backups.for_each_gently([run_id] (sstables_backup& backup) {
+            if (backup.run_id == run_id) {
+                snap_log.info("Stopping the uploads of the backup {}", run_id);
+                backup.as.request_abort();
+            }
+        });
+    });
 }
 
 future<int64_t> snapshot_ctl::true_snapshots_size(sstring ks, sstring cf) {

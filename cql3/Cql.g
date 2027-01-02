@@ -38,6 +38,7 @@ options {
 #include "cql3/statements/drop_type_statement.hh"
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/property_definitions.hh"
+#include "cql3/statements/restore_table_statement.hh"
 #include "cql3/statements/drop_index_statement.hh"
 #include "cql3/statements/drop_table_statement.hh"
 #include "cql3/statements/drop_view_statement.hh"
@@ -367,6 +368,7 @@ cqlStatement returns [std::unique_ptr<raw::parsed_statement> stmt]
     | st49=describeStatement           { $stmt = std::move(st49); }
     | st50=listEffectiveServiceLevelStatement { $stmt = std::move(st50); }
     | st51=alterClusterStatement       { $stmt = std::move(st51); }
+    | st52=restoreTableStatement       { $stmt = std::move(st52); }
     ;
 
 /*
@@ -1227,6 +1229,20 @@ truncateStatement returns [std::unique_ptr<raw::truncate_statement> stmt]
       {
         $stmt = std::make_unique<raw::truncate_statement>(std::move(cf), std::move(attrs));
       }
+    ;
+
+/**
+ * RESTORE TABLE <new table> FROM TABLE <table> [USING TIMESTAMP <long>] [WITH <option> = <value> [AND ...]];
+ */
+restoreTableStatement returns [std::unique_ptr<restore_table_statement> stmt]
+    @init {
+        auto props = std::make_unique<restore_table_properties>();
+        std::optional<sstring> timestamp;
+    }
+    : K_RESTORE K_COLUMNFAMILY cf=columnFamilyName K_FROM K_COLUMNFAMILY source=columnFamilyName
+      ( K_USING K_TIMESTAMP ts=INTEGER { timestamp = sstring{$ts.text}; } )?
+      ( K_WITH properties[*props] )?
+      { $stmt = std::make_unique<restore_table_statement>(std::move(cf), std::move(source), std::move(timestamp), std::move(props)); }
     ;
 
 /**
@@ -2282,6 +2298,7 @@ basic_unreserved_keyword returns [sstring str]
         | K_MUTATION_FRAGMENTS
         | K_EFFECTIVE
         | K_OBJECT
+        | K_RESTORE
         ) { $str = $k.text; }
     ;
 
@@ -2336,6 +2353,7 @@ K_UNLOGGED:    U N L O G G E D;
 K_BATCH:       B A T C H;
 K_APPLY:       A P P L Y;
 K_TRUNCATE:    T R U N C A T E;
+K_RESTORE:     R E S T O R E;
 K_DELETE:      D E L E T E;
 K_IN:          I N;
 K_CREATE:      C R E A T E;

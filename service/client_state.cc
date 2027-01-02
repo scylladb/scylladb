@@ -187,7 +187,8 @@ future<> service::client_state::check_access_rules(const sstring& ks, auth::perm
 
     static thread_local std::unordered_set<auth::resource> readable_system_resources = [] {
         std::unordered_set<auth::resource> tmp;
-        for (auto cf : { db::system_keyspace::LOCAL, db::system_keyspace::PEERS, db::system_keyspace::ONE_ROW }) {
+        for (auto cf : { db::system_keyspace::LOCAL, db::system_keyspace::PEERS, db::system_keyspace::ONE_ROW,
+                db::system_keyspace::TABLE_RESTORES, db::system_keyspace::RESTORABLE_TABLES }) {
             tmp.insert(auth::make_data_resource(db::system_keyspace::NAME, cf));
         }
         for (const auto& cf : db::schema_tables::all_table_infos(db::schema_features::full())) {

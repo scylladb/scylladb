@@ -214,6 +214,51 @@ schema_ptr snapshot_nodes() {
     return schema;
 }
 
+// The positions of a node, by the number of the shard: the segment id and the
+// position in the segment.
+static data_type cut_positions_type() {
+    static thread_local auto type = list_type_impl::get_instance(tuple_type_impl::get_instance({long_type, int32_type}), false);
+    return type;
+}
+
+static data_type cut_nodes_type() {
+    static thread_local auto type = set_type_impl::get_instance(uuid_type, false);
+    return type;
+}
+
+schema_ptr snapshot_cuts() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_CUTS);
+        return schema_builder(this_smp_shard_count(), system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_CUTS, std::make_optional(id))
+                // Name of the snapshot
+                .with_column("snapshot_name", utf8_type, column_kind::partition_key)
+                // The name of keyspace
+                .with_column("keyspace_name", utf8_type, column_kind::partition_key)
+                // The name of table
+                .with_column("table_name", utf8_type, column_kind::partition_key)
+                // The nodes that were in the cluster, each of them has to add a row
+                .with_column("member_nodes", cut_nodes_type(), column_kind::static_column)
+                // The nodes that had left the cluster
+                .with_column("left_nodes", cut_nodes_type(), column_kind::static_column)
+                // When the current period of the table's continuous backup began
+                .with_column("period_start", long_type, column_kind::static_column)
+                .with_column("node", uuid_type, column_kind::clustering_key)
+                // The writes that the snapshot may not have are after these positions
+                .with_column("positions", cut_positions_type())
+                // The first object of the archived commitlog that can have them
+                .with_column("first_object", long_type)
+                // A time after the sstables of the snapshot were chosen
+                .with_column("cut_time", timestamp_type)
+                // The latest write timestamp in the snapshot
+                .with_column("max_write_timestamp", long_type)
+                // When the table was last truncated
+                .with_column("truncated_at", timestamp_type)
+                .with_hash_version()
+                .build();
+    }();
+    return schema;
+}
+
 schema_ptr snapshot_attempts() {
     static thread_local auto schema = [] {
         auto id = generate_legacy_id(system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);
@@ -396,6 +441,7 @@ static std::vector<schema_ptr> ensured_tables() {
         snapshot_tables(),
         snapshot_tablets(),
         snapshot_nodes(),
+        snapshot_cuts(),
         snapshot_sstables(),
         snapshot_attempts(),
         snapshot_remote_locations(),
@@ -412,6 +458,7 @@ std::vector<schema_ptr> system_distributed_keyspace::all_distributed_tables() {
         snapshot_tables(),
         snapshot_tablets(),
         snapshot_nodes(),
+        snapshot_cuts(),
         snapshot_sstables(),
         snapshot_attempts(),
         alternator_import_from_s3_imports(),
@@ -912,6 +959,17 @@ future<> snapshot_table_helper::insert_snapshot_attempt(std::string_view tag, ut
             system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);
     co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(),
             { sstring(tag), attempt, bool(committed) }, cql3::query_processor::cache_internal::yes).discard_result();
+}
+
+future<std::vector<sstring>> snapshot_table_helper::get_snapshot_tags(db::consistency_level cl) {
+    static const sstring query = format("SELECT DISTINCT tag FROM {}.{}",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);
+    std::vector<sstring> res;
+    co_await _qp.query_internal(query, effective_cl(cl), {}, 100, [&] (const cql3::untyped_result_set_row& row) {
+        res.push_back(row.get_as<sstring>("tag"));
+        return make_ready_future<stop_iteration>(stop_iteration::no);
+    });
+    co_return res;
 }
 
 future<std::vector<snapshot_attempt_entry>> snapshot_table_helper::get_snapshot_attempts(std::string_view tag, db::consistency_level cl) {
@@ -1472,6 +1530,91 @@ future<> snapshot_table_helper::insert_snapshot_entries(std::string_view snapsho
     }), cl);
     co_await insert_snapshot_sstables(snapshot_name, keyspace, table, datacenter, rack, e.sstables, cl, 0);
     co_await insert_snapshot_tablets(snapshot_name, keyspace, table, datacenter, e.tablets, cl);
+}
+
+future<> snapshot_table_helper::insert_snapshot_cut_members(std::string_view snapshot_name, std::string_view keyspace, std::string_view table
+    , const std::unordered_set<locator::host_id>& members, const std::unordered_set<locator::host_id>& left
+    , std::optional<api::timestamp_type> period_start, db::consistency_level cl
+)
+{
+    static const sstring query = format("INSERT INTO {}.{} (snapshot_name, keyspace_name, table_name, member_nodes, left_nodes, period_start) VALUES (?, ?, ?, ?, ?, ?)",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_CUTS);
+    auto to_value = [] (const std::unordered_set<locator::host_id>& nodes) {
+        return make_set_value(cut_nodes_type(), nodes
+                | std::views::transform([] (const locator::host_id& host) { return data_value(host.uuid()); })
+                | std::ranges::to<set_type_impl::native_type>());
+    };
+    co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(),
+            { sstring(snapshot_name), sstring(keyspace), sstring(table), to_value(members), to_value(left),
+              period_start ? data_value(*period_start) : data_value::make_null(long_type) },
+            cql3::query_processor::cache_internal::yes).discard_result();
+}
+
+future<> snapshot_table_helper::insert_snapshot_node_cut(std::string_view snapshot_name, std::string_view keyspace, std::string_view table
+    , locator::host_id node, const snapshot_node_cut& cut
+    , db::consistency_level cl
+)
+{
+    static const sstring query = format("INSERT INTO {}.{} (snapshot_name, keyspace_name, table_name, node, positions, first_object, cut_time, max_write_timestamp, truncated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_CUTS);
+    const auto positions_type = cut_positions_type();
+    const auto position_type = static_cast<const list_type_impl&>(*positions_type).get_elements_type();
+    auto positions = cut.positions | std::views::transform([&] (const replay_position& rp) {
+        return make_tuple_value(position_type, tuple_type_impl::native_type({int64_t(rp.id), int32_t(rp.pos)}));
+    }) | std::ranges::to<list_type_impl::native_type>();
+    co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(),
+            { sstring(snapshot_name), sstring(keyspace), sstring(table), node.uuid(), make_list_value(positions_type, std::move(positions)),
+              cut.first_object ? data_value(int64_t(*cut.first_object)) : data_value::make_null(long_type), cut.cut_time,
+              cut.max_timestamp ? data_value(*cut.max_timestamp) : data_value::make_null(long_type),
+              cut.truncated_at ? data_value(*cut.truncated_at) : data_value::make_null(timestamp_type) },
+            cql3::query_processor::cache_internal::yes).discard_result();
+}
+
+future<std::optional<snapshot_cut>> snapshot_table_helper::get_snapshot_cut(std::string_view snapshot_name, std::string_view keyspace, std::string_view table
+    , db::consistency_level cl
+)
+{
+    static const sstring query = format("SELECT member_nodes, left_nodes, period_start, node, positions, first_object, cut_time, max_write_timestamp, truncated_at FROM {}.{}"
+            " WHERE snapshot_name = ? AND keyspace_name = ? AND table_name = ?", system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_CUTS);
+    const auto position_type = static_cast<const list_type_impl&>(*cut_positions_type()).get_elements_type();
+    std::optional<snapshot_cut> ret;
+    co_await _qp.query_internal(query, effective_cl(cl), { sstring(snapshot_name), sstring(keyspace), sstring(table) }, 100,
+            [&] (const cql3::untyped_result_set_row& row) {
+        if (!ret) {
+            ret.emplace();
+            auto get_nodes = [&] (std::string_view column) {
+                return row.has(column) ? row.get_set<utils::UUID>(column)
+                        | std::views::transform([] (const utils::UUID& id) { return locator::host_id(id); })
+                        | std::ranges::to<std::unordered_set>() : std::unordered_set<locator::host_id>();
+            };
+            ret->members = get_nodes("member_nodes");
+            ret->left = get_nodes("left_nodes");
+            ret->period_start = row.get_opt<int64_t>("period_start");
+        }
+        if (row.has("node") && row.has("positions")) {
+            auto& cut = ret->nodes[locator::host_id(row.get_as<utils::UUID>("node"))];
+            for (const auto& position : row.get_list<tuple_type_impl::native_type>("positions", position_type)) {
+                cut.positions.emplace_back(segment_id_type(value_cast<int64_t>(position.at(0))), uint32_t(value_cast<int32_t>(position.at(1))));
+            }
+            cut.first_object = row.get_opt<int64_t>("first_object").transform([] (int64_t n) { return uint64_t(n); });
+            cut.cut_time = row.get_as<db_clock::time_point>("cut_time");
+            cut.max_timestamp = row.get_opt<int64_t>("max_write_timestamp");
+            cut.truncated_at = row.get_opt<db_clock::time_point>("truncated_at");
+        }
+        return make_ready_future<stop_iteration>(stop_iteration::no);
+    }, internal_distributed_query_state());
+    co_return ret;
+}
+
+future<> snapshot_table_helper::delete_snapshot_cut(std::string_view snapshot_name, std::string_view keyspace, std::string_view table, int64_t write_timestamp
+    , db::consistency_level cl
+)
+{
+    static const sstring query = format("DELETE FROM {}.{} USING TIMESTAMP ? WHERE snapshot_name = ? AND keyspace_name = ? AND table_name = ?",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_CUTS);
+    co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(),
+            { write_timestamp, sstring(snapshot_name), sstring(keyspace), sstring(table) },
+            cql3::query_processor::cache_internal::yes).discard_result();
 }
 
 /**

@@ -19,11 +19,16 @@
 namespace cql_transport { class controller; }
 namespace db {
 class snapshot_ctl;
+namespace pitr {
+class archiver;
+class restorer;
+}
 namespace view {
 class view_builder;
 }
 class system_keyspace;
 }
+namespace cql3 { class query_processor; }
 namespace netw { class messaging_service; }
 class repair_service;
 class sstables_loader;
@@ -50,10 +55,12 @@ struct scrub_info {
 // d - days
 std::optional<std::chrono::seconds> validate_ttl(const std::string& value);
 
-void set_storage_service(http_context& ctx, httpd::routes& r, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>&, service::raft_group0_client&);
+void set_storage_service(http_context& ctx, httpd::routes& r, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>&, sharded<db::pitr::archiver>&, service::raft_group0_client&);
 void unset_storage_service(http_context& ctx, httpd::routes& r);
 void set_sstables_loader(http_context& ctx, httpd::routes& r, sharded<sstables_loader>& sst_loader);
 void unset_sstables_loader(http_context& ctx, httpd::routes& r);
+void set_tablet_restore(http_context& ctx, httpd::routes& r, sharded<sstables_loader>& sst_loader, sharded<db::pitr::restorer>& restorer, sharded<cql3::query_processor>& qp);
+void unset_tablet_restore(http_context& ctx, httpd::routes& r);
 void set_view_builder(http_context& ctx, httpd::routes& r, sharded<db::view::view_builder>& vb, sharded<gms::gossiper>& g);
 void unset_view_builder(http_context& ctx, httpd::routes& r);
 void set_repair(http_context& ctx, httpd::routes& r, sharded<repair_service>& repair, sharded<gms::gossip_address_map>& am);

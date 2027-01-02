@@ -25,6 +25,7 @@
 #include "tombstone_gc.hh"
 #include "db/per_partition_rate_limit_extension.hh"
 #include "db/per_partition_rate_limit_options.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/tablet_options.hh"
 #include "utils/bloom_calculations.hh"
 #include "utils/overloaded_functor.hh"
@@ -190,6 +191,10 @@ void cf_prop_defs::validate(const data_dictionary::database db, sstring ks_name,
     auto tags_ext = get_schema_extension<db::tags_extension>(schema_extensions, db::tags_extension::NAME);
     if (tags_ext && tags_ext->tags().contains(TTL_TAG_KEY) && strong_consistency::is_strongly_consistent(db, ks_name)) {
         throw exceptions::configuration_exception("Per-row TTL is not supported in strongly consistent keyspaces");
+    }
+
+    if (tags_ext && tags_ext->tags().contains(db::pitr::RESTORING_TAG_KEY)) {
+        throw exceptions::configuration_exception(fmt::format("The tag {} is reserved for tables that are being restored", db::pitr::RESTORING_TAG_KEY));
     }
 
     auto tombstone_gc_options = get_tombstone_gc_options(schema_extensions);

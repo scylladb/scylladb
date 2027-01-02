@@ -16,6 +16,7 @@
 
 #include <string.h>
 
+
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/md5.h>
@@ -49,6 +50,7 @@
 #include "bytes.hh"
 #include "utils/unqualified_name.hh"
 #include "db/config.hh"
+#include "db/data_key_provider.hh"
 #include "db/extensions.hh"
 #include "db/system_keyspace.hh"
 #include "serializer.hh"
@@ -97,13 +99,13 @@ bytes base64_decode(const sstring& s, size_t off, size_t len) {
     auto r = ::EVP_DecodeUpdate(ctxt.get(), reinterpret_cast<uint8_t*>(b.data()), &outl, reinterpret_cast<const uint8_t *>(s.data() + off),
                     int(len));
     if (r < 0) {
-        throw std::invalid_argument("Could not decode: " + s);
+        throw std::invalid_argument("Could not decode a base64 string");
     }
 
     int outl2 = 0;
     r = ::EVP_DecodeFinal(ctxt.get(), reinterpret_cast<uint8_t*>(b.data() + outl), &outl2);
     if (r < 0) {
-        throw std::invalid_argument("Could not decode: " + s);
+        throw std::invalid_argument("Could not decode a base64 string");
     }
     b.resize(outl + outl2);
     return b;
@@ -624,6 +626,10 @@ public:
         }
     }
 
+    const std::map<sstring, sstring>& get_options() const {
+        return _options;
+    }
+
     bool should_delay_read(const opt_bytes& id) {
         return _provider->should_delay_read(id);
     }
@@ -664,6 +670,24 @@ encryption_schema_extension::encryption_schema_extension(key_info info, shared_p
         return {};
     }
     return ::make_shared<encryption_schema_extension>(std::move(info), std::move(provider), std::move(map));
+}
+
+// The extension that says how to encrypt the sstables that are written for a
+// table with schema `s`, or null if they are not encrypted.
+static ::shared_ptr<encryption_schema_extension> get_extension_for_write(const encryption_context_impl& ctxt, const schema& s) {
+    auto e = s.extensions().find(encryption_attribute);
+    // #4844 - don't allow schema encryption to be used for writing
+    // iff it is disallowed by config -> placeholder here
+    // (See schema_tables.cc::prepare_builder_from_table_row - if an extension
+    //  is unavailable/non-creatable at load time a dummy object is inserted
+    // )
+    if (e != s.extensions().end() && !e->second->is_placeholder()) {
+        return static_pointer_cast<encryption_schema_extension>(e->second);
+    }
+    if (!is_system_keyspace(s.ks_name())) {
+        return ctxt.get_global_user_encryption();
+    }
+    return {};
 }
 
 class encryption_file_io_extension : public sstables::file_io_extension {
@@ -823,18 +847,7 @@ public:
             co_return true;
         }
         auto s = sst.get_schema();
-        shared_ptr<encryption_schema_extension> esx;
-        auto e = s->extensions().find(encryption_attribute);
-        // #4844 - don't allow schema encryption to be used for writing
-        // iff it is disallowed by config -> placeholder here
-        // (See schema_tables.cc::prepare_builder_from_table_row - if an extension
-        //  is unavailable/non-creatable at load time a dummy object is inserted
-        // )
-        if (e != s->extensions().end() && !e->second->is_placeholder()) {
-            esx = static_pointer_cast<encryption_schema_extension>(e->second);
-        } else if (!is_system_keyspace(s->ks_name())) {
-            esx = _ctxt->get_global_user_encryption();
-        }
+        auto esx = get_extension_for_write(*_ctxt, *s);
         if (esx) {
             auto& sc = sst.get_shared_components();
             if (!sc.scylla_metadata) {
@@ -949,6 +962,252 @@ public:
             }
             co_return src;
         }
+    }
+};
+
+future<key_ptr> key_provider::existing_key(const key_info& info, opt_bytes id) {
+    if (!id) {
+        // key() would create a new key.
+        throw configuration_error(fmt::format("The ID of the encryption key is missing (provider: {})", *this));
+    }
+    co_return std::get<key_ptr>(co_await key(info, std::move(id)));
+}
+
+class sstable_key_provider : public db::data_key_provider {
+    ::shared_ptr<encryption_context_impl> _ctxt;
+public:
+    explicit sstable_key_provider(::shared_ptr<encryption_context_impl> ctxt)
+        : _ctxt(std::move(ctxt))
+    {}
+
+    future<std::optional<db::data_key>> key_for_write(const schema& s) override {
+        auto esx = get_extension_for_write(*_ctxt, s);
+        if (!esx) {
+            if (s.extensions().contains(encryption_attribute)) {
+                // Sstables are not encrypted in this case, but they don't leave
+                // the node.
+                throw db::data_key_unusable(fmt::format("This node can't use the scylla_encryption_options of table {}.{}. The reason was logged when "
+                        "the table's schema was loaded", s.ks_name(), s.cf_name()));
+            }
+            co_return std::nullopt;
+        }
+        co_return co_await translate_errors([&] () -> future<db::data_key> {
+            auto [key, id] = co_await esx->key_for_write();
+            co_return db::data_key{.key = key->key(), .options = esx->get_options(), .id = std::move(id)};
+        });
+    }
+
+    future<bytes> key_for_read(const std::map<sstring, sstring>& opts, const std::optional<bytes>& id,
+            noncopyable_function<future<std::vector<schema_ptr>>()> known_schemas) override {
+        co_return co_await translate_errors([&] () -> future<bytes> {
+            const auto info = get_key_info(opts);
+            if (const auto reason = needs_trust(opts, id)) {
+                if (!is_trusted(opts, id, co_await known_schemas())) {
+                    throw db::data_key_unusable(fmt::format("The data says that its encryption key is found with {}. Neither the table's "
+                            "scylla_encryption_options nor scylla.yaml have the same, so this is not used", *reason));
+                }
+            }
+            std::exception_ptr error;
+            try {
+                ::shared_ptr<key_provider> provider;
+                try {
+                    provider = _ctxt->get_provider(opts);
+                } catch (const std::invalid_argument& e) {
+                    // For example, kms_hosts doesn't have this host yet.
+                    std::throw_with_nested(configuration_error(e.what()));
+                }
+                if (!provider) {
+                    throw db::data_key_unusable("Encrypted data without a key provider");
+                }
+                co_return (co_await provider->existing_key(info, id))->key();
+            } catch (const configuration_error&) {
+                error = std::current_exception();
+            } catch (const malformed_response_error& e) {
+                // The providers also throw this if the ID has a wrong format.
+                std::throw_with_nested(db::data_key_unusable(e.what()));
+            }
+            // The administrator can solve this, so trying again may help. But not
+            // if what should be configured is known only from the data.
+            if (!is_known(opts, co_await known_schemas())) {
+                throw db::data_key_unusable(fmt::format("{}", error));
+            }
+            std::rethrow_exception(std::move(error));
+        });
+    }
+
+    std::optional<options> local_key_options(const schema& s) const override {
+        if (s.extensions().contains(encryption_attribute)) {
+            const auto own = s.extensions().at(encryption_attribute);
+            if (own->is_placeholder()) {
+                return std::nullopt;
+            }
+            auto opts = static_pointer_cast<encryption_schema_extension>(own)->get_options();
+            if (!is_local(opts)) {
+                return std::nullopt;
+            }
+            // Empty options mean something else here.
+            opts.try_emplace(KEY_PROVIDER, LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
+            return opts;
+        }
+        return options();
+    }
+
+    future<std::optional<bytes>> existing_local_key(options opts) override {
+        if (opts.empty()) {
+            const auto global = _ctxt->get_global_user_encryption();
+            if (!global) {
+                co_return std::nullopt;
+            }
+            opts = global->get_options();
+        }
+        try {
+            if (is_local(opts)) {
+                co_return (co_await _ctxt->get_provider(opts)->existing_key(get_key_info(opts), {}))->key();
+            }
+        } catch (...) {
+            logg.info("No key for {}: {}", opts, std::current_exception());
+        }
+        co_return std::nullopt;
+    }
+    std::optional<sstring> describe_user_info_encryption() const override {
+        const auto global = _ctxt->get_global_user_encryption();
+        if (!global) {
+            return std::nullopt;
+        }
+        const auto& opts = global->get_options();
+        for (const auto& name : {HOST_NAME, sstring("kms_host"), sstring("gcp_host"), sstring("azure_host")}) {
+            if (const auto host = opts.find(name); host != opts.end()) {
+                return fmt::format("{} ({} = {})", provider_name(opts), name, host->second);
+            }
+        }
+        return provider_name(opts);
+    }
+
+    bool is_key_server_error(std::exception_ptr error) const override {
+        // An error may have other errors inside it. The first one that the
+        // providers threw says what they know.
+        while (error) {
+            try {
+                std::rethrow_exception(error);
+            } catch (const missing_resource_error&) {
+                return false;
+            } catch (const malformed_response_error&) {
+                return false;
+            } catch (const service_error&) {
+                return true;
+            } catch (const permission_error&) {
+                return false;
+            } catch (const configuration_error&) {
+                return false;
+            } catch (const std::nested_exception& e) {
+                error = e.nested_ptr();
+            } catch (...) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+private:
+    static sstring provider_name(const options& opts) {
+        opt_wrapper get_opt(opts);
+        auto provider = get_opt(KEY_PROVIDER);
+        if (!provider) {
+            provider = get_opt(SECRET_KEY_PROVIDER_FACTORY_CLASS).value_or(LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
+        }
+        return sstring(unqualified_name(namespace_prefix, *provider));
+    }
+
+    static bool is_local(const options& opts) {
+        return provider_name(opts) == LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY;
+    }
+
+    template <typename Func>
+    static std::invoke_result_t<Func> translate_errors(Func func) {
+        try {
+            co_return co_await func();
+        } catch (const missing_resource_error& e) {
+            std::throw_with_nested(db::data_key_unusable(e.what()));
+        } catch (const std::invalid_argument& e) {
+            // The options or the ID have a wrong format.
+            std::throw_with_nested(db::data_key_unusable(e.what()));
+        } catch (const std::out_of_range& e) {
+            std::throw_with_nested(db::data_key_unusable(e.what()));
+        }
+    }
+
+    // The host in the ID of a key in the Azure Key Vault, if it isn't just the
+    // name of a vault, and then it can be any server.
+    static std::optional<std::string_view> azure_server(const options& opts, const opt_bytes& id) {
+        if (!opts.contains("azure_host") || !id) {
+            return std::nullopt;
+        }
+        // As in azure_host: <vault>/<key>/<version>:<encrypted key>
+        const std::string_view s(reinterpret_cast<const char*>(id->data()), id->size());
+        const auto scheme = s.starts_with("https://") ? 8 : s.starts_with("http://") ? 7 : 0;
+        const auto vault = s.substr(0, s.find('/', scheme));
+        const bool is_name = !vault.empty() && std::ranges::all_of(vault, [] (unsigned char c) { return std::isalnum(c) || c == '-'; });
+        return is_name ? std::nullopt : std::make_optional(vault);
+    }
+
+    static bool is_harmless(const sstring& option) {
+        // These only choose between what scylla.yaml has, or are names of keys
+        // there. kms_host and so on also have the server's address.
+        static const std::set<sstring> harmless{
+            KEY_PROVIDER, SECRET_KEY_PROVIDER_FACTORY_CLASS, CIPHER_ALGORITHM, SECRET_KEY_STRENGTH, HOST_NAME, TEMPLATE_NAME, KEY_NAMESPACE,
+            "kms_host", "gcp_host", "azure_host", "master_key", "enabled", "key_name",
+            // existing_key() only reads this file, if it is small, and never
+            // says what is in it.
+            SECRET_KEY_FILE,
+        };
+        return harmless.contains(option);
+    }
+
+    // What should not be used only because the data says so, or nullopt.
+    static std::optional<sstring> needs_trust(const options& opts, const opt_bytes& id) {
+        for (const auto& [name, value] : opts) {
+            if (!is_harmless(name)) {
+                return fmt::format("{} = '{}'", name, value);
+            }
+        }
+        if (const auto server = azure_server(opts, id)) {
+            return fmt::format("the server {}", *server);
+        }
+        return std::nullopt;
+    }
+
+    // The options of these schemas and of user_info_encryption.
+    std::vector<const options*> known_options(const std::vector<schema_ptr>& known_schemas) const {
+        std::vector<const options*> known;
+        for (const auto& s : known_schemas) {
+            const auto e = s->extensions().find(encryption_attribute);
+            if (e != s->extensions().end() && !e->second->is_placeholder()) {
+                known.push_back(&static_pointer_cast<encryption_schema_extension>(e->second)->get_options());
+            }
+        }
+        if (const auto global = _ctxt->get_global_user_encryption()) {
+            known.push_back(&global->get_options());
+        }
+        return known;
+    }
+
+    bool is_known(const options& opts, const std::vector<schema_ptr>& known_schemas) const {
+        return std::ranges::any_of(known_options(known_schemas), [&] (const options* k) { return *k == opts; });
+    }
+
+    bool is_trusted(const options& opts, const opt_bytes& id, const std::vector<schema_ptr>& known_schemas) const {
+        const auto known = known_options(known_schemas);
+        const auto server = azure_server(opts, id);
+        auto is_same_server = [&] (std::string_view master_key) {
+            return master_key.starts_with(fmt::format("{}/", *server));
+        };
+        return std::ranges::any_of(known, [&] (const options* k) {
+            return std::ranges::all_of(opts, [&] (const auto& o) {
+                const auto it = k->find(o.first);
+                return is_harmless(o.first) || (it != k->end() && it->second == o.second);
+            }) && (!server || (k->contains("master_key") && is_same_server(k->at("master_key"))));
+        }) || (std::ranges::all_of(opts, [&] (const auto& o) { return is_harmless(o.first); })
+                && server && is_same_server(_ctxt->get_azure_host(opts.at("azure_host"))->options().master_key));
     }
 };
 
@@ -1118,6 +1377,7 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
         return encryption_schema_extension::parse(*ctxt, std::move(v));
     });
     exts.add_sstable_file_io_extension(encryption_attribute, std::make_unique<encryption_file_io_extension>(ctxt));
+    exts.set_data_key_provider(std::make_unique<sstable_key_provider>(ctxt));
     std::exception_ptr p;
     try {
         auto maybe_get_options = [&](const utils::config_file::string_map& map, const sstring& what) -> std::optional<options> {

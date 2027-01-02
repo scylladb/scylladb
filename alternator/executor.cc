@@ -10,6 +10,7 @@
 #include <fmt/ranges.h>
 #include <seastar/core/on_internal_error.hh>
 #include "alternator/executor.hh"
+#include "alternator/backups.hh"
 #include "alternator/executor_util.hh"
 #include "alternator/consumed_capacity.hh"
 #include "auth/permission.hh"
@@ -21,6 +22,8 @@
 #include "cql3/cql3_type.hh"
 #include "db/config.hh"
 #include "db/consistency_level_type.hh"
+#include "db/pitr/restore.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/view/view.hh"
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
@@ -67,6 +70,7 @@
 #include "gms/gossiper.hh"
 #include "utils/error_injection.hh"
 #include "db/schema_tables.hh"
+#include "db/cluster_config_registry.hh"
 #include "utils/rjson.hh"
 #include "alternator/extract_from_attrs.hh"
 #include "types/types.hh"
@@ -74,6 +78,7 @@
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/statements/index_target.hh"
 #include "index/secondary_index.hh"
+#include "alternator/restore.hh"
 #include "alternator/ttl_tag.hh"
 #include "vector_search/vector_store_client.hh"
 #include "utils/simple_value_with_expiry.hh"
@@ -338,7 +343,7 @@ executor::executor(gms::gossiper& gossiper,
 
 executor::~executor() = default;
 
-static void set_table_creation_time(std::map<sstring, sstring>& tags_map, db_clock::time_point creation_time) {
+void set_table_creation_time(std::map<sstring, sstring>& tags_map, db_clock::time_point creation_time) {
     auto tm = std::chrono::duration_cast<std::chrono::milliseconds>(creation_time.time_since_epoch()).count();
     tags_map[TABLE_CREATION_TIME_TAG_KEY] = std::to_string(tm);
 }
@@ -573,10 +578,7 @@ future<> executor::fill_table_size(rjson::value &table_description, schema_ptr s
     rjson::add(table_description, "TableSizeBytes", total_size);
 }
 
-// Read the provisioned RCU and WCU stored in a table's or a view's tags.
-// Returns nullopt when nothing is stored - the table is in PAY_PER_REQUEST
-// mode, or it predates Alternator storing these tags.
-static std::optional<std::pair<int, int>> get_provisioned_throughput(const std::map<sstring, sstring>* tags_ptr) {
+std::optional<std::pair<int, int>> get_provisioned_throughput(const std::map<sstring, sstring>* tags_ptr) {
     if (!tags_ptr) {
         return std::nullopt;
     }
@@ -635,6 +637,149 @@ static bool add_warm_throughput_tags(std::map<sstring, sstring>& tags, const rjs
     return true;
 }
 
+rjson::value describe_vector_index(const index_metadata& im, std::unordered_map<std::string, std::string>& key_attribute_types) {
+    const auto& opts = im.options();
+    rjson::value entry = rjson::empty_object();
+    rjson::add(entry, "IndexName", rjson::from_string(im.name()));
+    rjson::value vector_attribute = rjson::empty_object();
+    auto target_it = opts.find(cql3::statements::index_target::target_option_name);
+    if (target_it != opts.end()) {
+        rjson::add(vector_attribute, "AttributeName", rjson::from_string(get_vector_index_target_column(target_it->second)));
+    }
+    auto dims_it = opts.find("dimensions");
+    if (dims_it != opts.end()) {
+        try {
+            rjson::add(entry, "Dimensions", std::stoi(dims_it->second));
+        } catch (const std::logic_error&) {
+            // This should never happen, because the dimensions option
+            // is validated on index creation
+            on_internal_error(elogger, fmt::format("Unexpected non-integer dimensions value '{}' for vector index '{}'", dims_it->second, im.name()));
+        }
+    }
+    rjson::add(entry, "VectorAttribute", std::move(vector_attribute));
+    // Recover the SearchSchema from the index's options and print it in the
+    // response. If there is no SearchSchema, omit it from the output.
+    search_schema_info ss_info = get_search_schema_info(im);
+    if (ss_info.hash_attribute || !ss_info.inline_filter_attributes.empty()) {
+        rjson::value search_schema = rjson::empty_array();
+        if (ss_info.hash_attribute) {
+            rjson::value elem = rjson::empty_object();
+            rjson::add(elem, "AttributeName", rjson::from_string(*ss_info.hash_attribute));
+            rjson::add(elem, "SearchSchemaElementType", "HASH");
+            rjson::push_back(search_schema, std::move(elem));
+        }
+        for (const std::string& attr : ss_info.inline_filter_attributes) {
+            rjson::value elem = rjson::empty_object();
+            rjson::add(elem, "AttributeName", rjson::from_string(attr));
+            rjson::add(elem, "SearchSchemaElementType", "INLINE_FILTER");
+            rjson::push_back(search_schema, std::move(elem));
+        }
+        rjson::add(entry, "SearchSchema", std::move(search_schema));
+    }
+    // Add SearchSchema attribute types to AttributeDefinitions
+    // just like base-table and GSI/LSI key attribute types above:
+    key_attribute_types.insert(ss_info.attribute_types.begin(), ss_info.attribute_types.end());
+    // Recover exact "Projection" (ProjectionType and NonKeyAttributes)
+    // requested at index creation time, from the index's option
+    // "alternator_non_key_attributes".
+    rjson::value projection = rjson::empty_object();
+    std::optional<std::vector<std::string>> non_key_attributes = get_vector_index_non_key_attributes(im);
+    if (!non_key_attributes) {
+        rjson::add(projection, "ProjectionType", "KEYS_ONLY");
+    } else if (non_key_attributes->empty()) {
+        rjson::add(projection, "ProjectionType", "ALL");
+    } else {
+        rjson::add(projection, "ProjectionType", "INCLUDE");
+        rjson::value non_key_attributes_json = rjson::empty_array();
+        for (const std::string& attr : *non_key_attributes) {
+            rjson::push_back(non_key_attributes_json, rjson::from_string(attr));
+        }
+        rjson::add(projection, "NonKeyAttributes", std::move(non_key_attributes_json));
+    }
+    rjson::add(entry, "Projection", std::move(projection));
+
+    auto sf_it = opts.find("similarity_function");
+    if (sf_it != opts.end()) {
+        rjson::add(entry, "DistanceFunction", rjson::from_string(sf_it->second));
+    }
+    return entry;
+}
+
+// The indexes of a table that is being restored may not exist yet, so they are
+// described as they were defined for the restore.
+static void add_indexes_of_restoring_table(rjson::value& description, const schema& schema, std::unordered_map<std::string, std::string>& key_attribute_types) {
+    rjson::value indexes = db::pitr::indexes_after_restore(schema);
+    std::unordered_map<std::string, std::string> types;
+    if (const auto* definitions = rjson::find(indexes, "AttributeDefinitions")) {
+        for (const rjson::value& definition : definitions->GetArray()) {
+            types[rjson::to_string(definition["AttributeName"])] = rjson::to_string(definition["AttributeType"]);
+        }
+    }
+    for (std::string_view kind : {"GlobalSecondaryIndexes", "LocalSecondaryIndexes"}) {
+        rjson::value* array = rjson::find(indexes, kind);
+        if (!array || array->Empty()) {
+            continue;
+        }
+        for (rjson::value& index : array->GetArray()) {
+            // Not the types of the source's indexes that aren't restored.
+            for (const rjson::value& key : index["KeySchema"].GetArray()) {
+                auto name = rjson::to_string(key["AttributeName"]);
+                key_attribute_types[name] = types.at(name);
+            }
+            rjson::add(index, "IndexArn", generate_arn_for_index(schema, rjson::to_string_view(index["IndexName"])));
+            if (kind == "GlobalSecondaryIndexes") {
+                rjson::add(index, "IndexStatus", "CREATING");
+                rjson::remove_member(index, "WarmThroughput");
+                if (!rjson::find(index, "ProvisionedThroughput")) {
+                    rjson::value throughput = rjson::empty_object();
+                    rjson::add(throughput, "ReadCapacityUnits", 0);
+                    rjson::add(throughput, "WriteCapacityUnits", 0);
+                    rjson::add(index, "ProvisionedThroughput", std::move(throughput));
+                }
+                rjson::add(index["ProvisionedThroughput"], "NumberOfDecreasesToday", 0);
+            }
+        }
+        rjson::add_with_string_name(description, kind, std::move(*array));
+    }
+    rjson::value vector_indexes = rjson::empty_array();
+    for (const index_metadata& im : make_vector_indexes(indexes)) {
+        rjson::value index = describe_vector_index(im, key_attribute_types);
+        rjson::add(index, "IndexArn", generate_arn_for_index(schema, im.name()));
+        rjson::add(index, "IndexStatus", "CREATING");
+        rjson::push_back(vector_indexes, std::move(index));
+    }
+    if (!vector_indexes.Empty()) {
+        rjson::add(description, "VectorIndexes", std::move(vector_indexes));
+    }
+}
+
+future<std::optional<db::pitr::restore>> executor::find_running_restore(const schema& schema) {
+    if (!_proxy.features().point_in_time_recovery) {
+        co_return std::nullopt;
+    }
+    auto restore = co_await db::pitr::find_restore(_system_keyspace.query_processor(), schema.ks_name(), schema.cf_name());
+    // The row may also be of an older table that had this name.
+    if (restore && (restore->table != schema.id() || restore->state != db::pitr::restore::status::restoring)) {
+        restore.reset();
+    }
+    co_return restore;
+}
+
+// Tells from what a table is being restored. As in DynamoDB, this isn't returned
+// after the restore ends.
+//
+// `backup` is set if it is a restore of a deleted table to its last state.
+static void add_restore_summary(rjson::value& description, const db::pitr::restore& restore, const std::optional<system_backup>& backup) {
+    rjson::value summary = rjson::empty_object();
+    if (backup) {
+        rjson::add(summary, "SourceBackupArn", rjson::from_string(backup->arn()));
+    }
+    rjson::add(summary, "SourceTableArn", generate_arn_for_table(restore.source_keyspace_name, restore.source_table_name));
+    rjson::add(summary, "RestoreDateTime", rjson::value(seconds_since_epoch(backup ? backup->deleted : restore.restore_timestamp)));
+    rjson::add(summary, "RestoreInProgress", rjson::value(true));
+    rjson::add(description, "RestoreSummary", std::move(summary));
+}
+
 future<std::variant<rjson::value, api_error>> executor::fill_table_description(schema_ptr schema, table_status tbl_status, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit)
 {
     rjson::value table_description = rjson::empty_object();
@@ -650,7 +795,8 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
     // We don't currently do this in Alternator - instead CreateTable waits
     // until the table is really available. So/ DescribeTable returns either
     // ACTIVE or doesn't exist at all (and DescribeTable returns an error).
-    // The states CREATING and UPDATING are not currently returned.
+    // The state CREATING is only returned for a table that is being restored,
+    // and UPDATING is not currently returned.
     rjson::add(table_description, "TableStatus", rjson::from_string(table_status_to_sstring(tbl_status)));
     rjson::add(table_description, "TableArn", generate_arn_for_table(*schema));
     rjson::add(table_description, "TableId", rjson::from_string(schema->id().to_sstring()));
@@ -685,7 +831,9 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
         std::unordered_map<std::string,std::string> key_attribute_types;
         // Add base table's KeySchema and collect types for AttributeDefinitions:
         describe_key_schema(table_description, *schema, &key_attribute_types, tags_ptr);
-        if (!t.views().empty()) {
+        if (db::pitr::is_being_restored(*schema)) {
+            add_indexes_of_restoring_table(table_description, *schema, key_attribute_types);
+        } else if (!t.views().empty()) {
             rjson::value gsi_array = rjson::empty_array();
             rjson::value lsi_array = rjson::empty_array();
             for (const view_ptr& vptr : t.views()) {
@@ -766,70 +914,8 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
             if (class_it == opts.end() || class_it->second != "vector_index") {
                 continue;
             }
-            rjson::value entry = rjson::empty_object();
-            rjson::add(entry, "IndexName", rjson::from_string(im.name()));
+            rjson::value entry = describe_vector_index(im, key_attribute_types);
             rjson::add(entry, "IndexArn", generate_arn_for_index(*schema, im.name()));
-            rjson::value vector_attribute = rjson::empty_object();
-            auto target_it = opts.find(cql3::statements::index_target::target_option_name);
-            if (target_it != opts.end()) {
-                rjson::add(vector_attribute, "AttributeName", rjson::from_string(get_vector_index_target_column(target_it->second)));
-            }
-            auto dims_it = opts.find("dimensions");
-            if (dims_it != opts.end()) {
-                try {
-                    rjson::add(entry, "Dimensions", std::stoi(dims_it->second));
-                } catch (const std::logic_error&) {
-                    // This should never happen, because the dimensions option
-                    // is validated on index creation
-                    on_internal_error(elogger, fmt::format("Unexpected non-integer dimensions value '{}' for vector index '{}'", dims_it->second, im.name()));
-                }
-            }
-            rjson::add(entry, "VectorAttribute", std::move(vector_attribute));
-            // Recover the SearchSchema from the index's options and print it in the
-            // response. If there is no SearchSchema, omit it from the output.
-            search_schema_info ss_info = get_search_schema_info(im);
-            if (ss_info.hash_attribute || !ss_info.inline_filter_attributes.empty()) {
-                rjson::value search_schema = rjson::empty_array();
-                if (ss_info.hash_attribute) {
-                    rjson::value elem = rjson::empty_object();
-                    rjson::add(elem, "AttributeName", rjson::from_string(*ss_info.hash_attribute));
-                    rjson::add(elem, "SearchSchemaElementType", "HASH");
-                    rjson::push_back(search_schema, std::move(elem));
-                }
-                for (const std::string& attr : ss_info.inline_filter_attributes) {
-                    rjson::value elem = rjson::empty_object();
-                    rjson::add(elem, "AttributeName", rjson::from_string(attr));
-                    rjson::add(elem, "SearchSchemaElementType", "INLINE_FILTER");
-                    rjson::push_back(search_schema, std::move(elem));
-                }
-                rjson::add(entry, "SearchSchema", std::move(search_schema));
-            }
-            // Add SearchSchema attribute types to AttributeDefinitions
-            // just like base-table and GSI/LSI key attribute types above:
-            key_attribute_types.insert(ss_info.attribute_types.begin(), ss_info.attribute_types.end());
-            // Recover exact "Projection" (ProjectionType and NonKeyAttributes)
-            // requested at index creation time, from the index's option
-            // "alternator_non_key_attributes".
-            rjson::value projection = rjson::empty_object();
-            std::optional<std::vector<std::string>> non_key_attributes = get_vector_index_non_key_attributes(im);
-            if (!non_key_attributes) {
-                rjson::add(projection, "ProjectionType", "KEYS_ONLY");
-            } else if (non_key_attributes->empty()) {
-                rjson::add(projection, "ProjectionType", "ALL");
-            } else {
-                rjson::add(projection, "ProjectionType", "INCLUDE");
-                rjson::value non_key_attributes_json = rjson::empty_array();
-                for (const std::string& attr : *non_key_attributes) {
-                    rjson::push_back(non_key_attributes_json, rjson::from_string(attr));
-                }
-                rjson::add(projection, "NonKeyAttributes", std::move(non_key_attributes_json));
-            }
-            rjson::add(entry, "Projection", std::move(projection));
-
-            auto sf_it = opts.find("similarity_function");
-            if (sf_it != opts.end()) {
-                rjson::add(entry, "DistanceFunction", rjson::from_string(sf_it->second));
-            }
             // Report IndexStatus and Backfilling based on the vector store's
             // reported state: SERVING -> ACTIVE, BOOTSTRAPPING -> CREATING+Backfilling,
             // anything else (INITIALIZING, unreachable, etc.) -> CREATING.
@@ -866,18 +952,30 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
     co_return table_description;
 }
 
+future<std::variant<rjson::value, api_error>> executor::describe_existing_table(schema_ptr schema, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit) {
+    // Not is_being_restored(): that ends before the restore does, and then
+    // other nodes may still refuse to use the table.
+    const auto restore = co_await find_running_restore(*schema);
+    auto description = co_await fill_table_description(std::move(schema), restore ? table_status::creating : table_status::active,
+            client_state, std::move(trace_state), std::move(permit));
+    if (auto* table_description = std::get_if<rjson::value>(&description); table_description && restore) {
+        add_restore_summary(*table_description, *restore, co_await find_restored_backup(_system_keyspace.query_processor(), *restore));
+    }
+    co_return description;
+}
+
 future<executor::request_return_type> executor::describe_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.describe_table++;
     elogger.trace("Describing table {}", request);
 
-    schema_ptr schema = get_table(_proxy, request);
+    schema_ptr schema = get_table(_proxy, request, allow_restoring::yes);
 
     maybe_audit(audit_info, audit::statement_category::QUERY, schema->ks_name(), schema->cf_name(), "DescribeTable", request);
 
     get_stats_from_schema(_proxy, *schema)->api_operations.describe_table++;
     tracing::add_alternator_table_name(trace_state, schema->cf_name());
 
-    std::variant<rjson::value, api_error> table_description_result = co_await fill_table_description(schema, table_status::active, client_state, trace_state, permit);
+    std::variant<rjson::value, api_error> table_description_result = co_await describe_existing_table(schema, client_state, trace_state, permit);
     if (auto error = std::get_if<api_error>(&table_description_result)) {
         co_return std::move(*error);
     }
@@ -885,6 +983,31 @@ future<executor::request_return_type> executor::describe_table(client_state& cli
     rjson::add(response, "Table", std::move(std::get<rjson::value>(table_description_result)));
     elogger.trace("returning {}", response);
     co_return rjson::print(std::move(response));
+}
+
+future<> drop_table(service::storage_proxy& proxy, const auth::service& auth, const data_dictionary::table& table, service::group0_batch& mc) {
+    const schema_ptr schema = table.schema();
+    const auto ts = mc.write_timestamp();
+    mc.add_mutations(co_await service::prepare_column_family_drop_announcement(proxy, schema->ks_name(), schema->cf_name(), ts, service::drop_views::yes));
+    mc.add_mutations(co_await service::prepare_keyspace_drop_announcement(proxy, schema->ks_name(), ts));
+
+    // When deleting a table and its views, we need to remove this role's
+    // special permissions in those tables (undoing the "auto-grant" done
+    // by CreateTable). If we didn't do this, if a second role later
+    // recreates a table with the same name, the first role would still
+    // have permissions over the new table.
+    // To make things more robust we just remove *all* permissions for
+    // the deleted table (CQL's drop_table_statement also does this).
+    std::set<sstring> names{schema->cf_name()};
+    for (const view_ptr& v : table.views()) {
+        names.insert(v->cf_name());
+    }
+    // A table that is being restored may not have its views yet, but the
+    // permissions on them were already granted.
+    names.insert_range(db::pitr::index_views_after_restore(*schema));
+    for (const auto& name : names) {
+        co_await auth::revoke_all(auth, auth::make_data_resource(schema->ks_name(), name), mc);
+    }
 }
 
 future<executor::request_return_type> executor::delete_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
@@ -899,14 +1022,16 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
     tracing::add_alternator_table_name(trace_state, table_name);
     auto& p = _proxy.container();
 
-    schema_ptr schema = get_table(_proxy, request);
+    // Deleting a table that is being restored aborts the restore. DynamoDB
+    // doesn't allow this.
+    schema_ptr schema = get_table(_proxy, request, allow_restoring::yes);
     std::variant<rjson::value, api_error> table_description_result = co_await fill_table_description(schema, table_status::deleting, client_state, trace_state, permit);
     if (auto error = std::get_if<api_error>(&table_description_result)) {
         co_return std::move(*error);
     }
     co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, schema, auth::permission::DROP, _stats);
     // The lambda runs on shard 0, so it does not capture `this`, the executor of the request's shard.
-    co_await _mm.container().invoke_on(0, [&p, &keyspace_name, &table_name, &schema, &e = container(),
+    co_await _mm.container().invoke_on(0, [&p, &keyspace_name, &table_name, &e = container(),
             cs = client_state.move_to_other_shard()] (service::migration_manager& mm) -> future<> {
         auto* stop_as = &e.local()._stop_as;
         size_t retries = mm.get_concurrent_ddl_retries();
@@ -921,31 +1046,9 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
                 throw api_error::resource_not_found(fmt::format("Requested resource not found: Table: {} not found", table_name));
             }
 
-            auto m = co_await service::prepare_column_family_drop_announcement(p.local(), keyspace_name, table_name, group0_guard.write_timestamp(), service::drop_views::yes);
-            auto m2 = co_await service::prepare_keyspace_drop_announcement(p.local(), keyspace_name, group0_guard.write_timestamp());
-
-            std::move(m2.begin(), m2.end(), std::back_inserter(m));
-
-            // When deleting a table and its views, we need to remove this role's
-            // special permissions in those tables (undoing the "auto-grant" done
-            // by CreateTable). If we didn't do this, if a second role later
-            // recreates a table with the same name, the first role would still
-            // have permissions over the new table.
-            // To make things more robust we just remove *all* permissions for
-            // the deleted table (CQL's drop_table_statement also does this).
-            // Unfortunately, there is an API mismatch between this code (which
-            // uses separate group0_guard and vector<mutation>) and the function
-            // revoke_all() which uses a combined "group0_batch" structure - so
-            // we need to do some ugly back-and-forth conversions between the pair
-            // to the group0_batch and back to the pair :-(
             service::group0_batch mc(std::move(group0_guard));
-            mc.add_mutations(std::move(m));
-            auto resource = auth::make_data_resource(schema->ks_name(), schema->cf_name());
-            co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
-            for (const view_ptr& v : tbl->views()) {
-                resource = auth::make_data_resource(v->ks_name(), v->cf_name());
-                co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
-            }
+            co_await drop_table(p.local(), *cs.get().get_auth_service(), *tbl, mc);
+            utils::chunked_vector<mutation> m;
             std::tie(m, group0_guard) = co_await std::move(mc).extract();
 
             try {
@@ -1225,7 +1328,9 @@ static schema_ptr get_table_from_arn(service::storage_proxy& proxy, std::string_
     // must be ready for handling AccessDeniedException instances anyway.
     try {
         auto parts = parse_arn(arn, "ResourceArn", "table", "");
-        return proxy.data_dictionary().find_schema(parts.keyspace_name, parts.table_name);
+        const auto& table = proxy.local_db().find_column_family(parts.keyspace_name, parts.table_name);
+        check_not_being_restored(table);
+        return table.schema();
     } catch (const data_dictionary::no_such_column_family& e) {
         throw api_error::resource_not_found(fmt::format("ResourceArn: Invalid table ARN `{}` - not found", arn));
     } catch (const std::out_of_range& e) {
@@ -1791,7 +1896,7 @@ static int get_dimensions(const rjson::value& json, std::string_view index_name)
 //
 // When issue #5052 is resolved, this function can be removed - we will need
 // to check if we reached schema agreement, but not to *wait* for it.
-static future<> wait_for_schema_agreement_after_ddl(service::migration_manager& mm, const replica::database& db) {
+future<> wait_for_schema_agreement_after_ddl(service::migration_manager& mm, const replica::database& db) {
     static constexpr auto schema_agreement_seconds = 30;
     try {
         co_await mm.wait_for_schema_agreement(db, db::timeout_clock::now() + std::chrono::seconds(schema_agreement_seconds), nullptr);
@@ -1839,6 +1944,208 @@ static std::map<sstring, sstring> make_gsi_tags(
         tags[SPURIOUS_RANGE_KEY_ADDED_TO_GSI_AND_USER_DIDNT_SPECIFY_RANGE_KEY_TAG_KEY] = "true";
     }
     return tags;
+}
+
+// The view that implements a GSI of the table `base`, and the view's tags. If
+// an attribute is already a real column in the base table (usually a key
+// attribute), it can be used directly as a view key. Otherwise, we need to add
+// it as a "computed column", which extracts and deserializes the attribute from
+// the ":attrs" map.
+// FIXME: read and handle the index's "Projection" parameter. This will require
+// the MV code to copy just parts of the attrs map.
+static std::pair<schema_builder, std::map<sstring, sstring>> make_gsi_view_builder(const schema& base, std::string_view view_name,
+        const std::vector<std::string>& view_hash_keys, const std::vector<std::string>& view_range_keys,
+        const rjson::value& attribute_definitions, bool composite_gsi_keys_supported) {
+    schema_builder builder(this_smp_shard_count(), base.ks_name(), view_name);
+    for (const auto& key : view_hash_keys) {
+        add_column(builder, key, attribute_definitions, column_kind::partition_key, !base.get_column_definition(to_bytes(key)));
+    }
+    for (const auto& key : view_range_keys) {
+        add_column(builder, key, attribute_definitions, column_kind::clustering_key, !base.get_column_definition(to_bytes(key)));
+    }
+    // Base key columns which aren't part of the index's key need to be added to
+    // the view nonetheless, as (additional) clustering key(s).
+    // NOTE: DescribeTable's implementation depends on those keys being added
+    // AFTER user specified keys.
+    bool spurious_base_key_added_as_range_key = false;
+    for (const column_definition& def : base.primary_key_columns()) {
+        const std::string_view name = def.name_as_text();
+        if (!std::ranges::contains(view_hash_keys, name) && !std::ranges::contains(view_range_keys, name)) {
+            builder.with_column(def.name(), def.type, column_kind::clustering_key);
+            spurious_base_key_added_as_range_key = true;
+        }
+    }
+    return {std::move(builder), make_gsi_tags(composite_gsi_keys_supported, spurious_base_key_added_as_range_key, view_hash_keys, view_range_keys)};
+}
+
+// The view that implements an LSI of the table `base`. Its hash key is that of
+// the base table.
+static schema_builder make_lsi_view_builder(const schema& base, std::string_view view_name, const std::string& view_range_key,
+        const rjson::value& attribute_definitions) {
+    schema_builder builder(this_smp_shard_count(), base.ks_name(), view_name);
+    for (const column_definition& def : base.partition_key_columns()) {
+        builder.with_column(def.name(), def.type, column_kind::partition_key);
+    }
+    add_column(builder, view_range_key, attribute_definitions, column_kind::clustering_key, !base.get_column_definition(to_bytes(view_range_key)));
+    // As in a GSI.
+    for (const column_definition& def : base.clustering_key_columns()) {
+        if (def.name_as_text() != view_range_key) {
+            builder.with_column(def.name(), def.type, column_kind::clustering_key);
+        }
+    }
+    // LSIs have no tags, but Scylla's "synchronous_updates" feature (which an
+    // LSIs need), is actually implemented as a tag so we need to add it here:
+    std::map<sstring, sstring> tags_map = {{db::SYNCHRONOUS_VIEW_UPDATES_TAG_KEY, "true"}};
+    builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(tags_map));
+    return builder;
+}
+
+// Completes the definition of an index's view with what depends on the final
+// schema of its base table.
+static view_ptr build_index_view(schema_builder builder, const schema_ptr& base) {
+    // Note below we don't need to add virtual columns, as all base columns were
+    // copied to view. TODO: reconsider the need for virtual columns when we
+    // support Projection.
+    for (const column_definition& regular_cdef : base->regular_columns()) {
+        if (!builder.has_column(*cql3::to_identifier(regular_cdef))) {
+            builder.with_column(regular_cdef.name(), regular_cdef.type, column_kind::regular_column);
+        }
+    }
+    const bool include_all_columns = true;
+    builder.with_view_info(base, include_all_columns, ""/*where clause*/);
+    return view_ptr(builder.build());
+}
+
+static rjson::value describe_throughput(std::pair<int, int> throughput) {
+    rjson::value ret = rjson::empty_object();
+    rjson::add(ret, "ReadCapacityUnits", throughput.first);
+    rjson::add(ret, "WriteCapacityUnits", throughput.second);
+    return ret;
+}
+
+// Adds the throughput of a GSI, which is stored in the tags of its view, to the
+// description of this GSI.
+static void add_index_throughput(rjson::value& index, const std::map<sstring, sstring>* tags) {
+    if (const auto throughput = get_provisioned_throughput(tags)) {
+        rjson::add(index, "ProvisionedThroughput", describe_throughput(*throughput));
+    }
+    if (const auto throughput = get_warm_throughput(tags)) {
+        rjson::value value = rjson::empty_object();
+        rjson::add(value, "ReadUnitsPerSecond", throughput->first);
+        rjson::add(value, "WriteUnitsPerSecond", throughput->second);
+        rjson::add(index, "WarmThroughput", std::move(value));
+    }
+}
+
+rjson::value describe_indexes(const schema& base, const std::vector<view_ptr>& views) {
+    rjson::value gsis = rjson::empty_array();
+    rjson::value lsis = rjson::empty_array();
+    std::unordered_map<std::string, std::string> attribute_types;
+    for (const view_ptr& view : views) {
+        const std::string_view view_name = view->cf_name();
+        const auto delim = view_name.find(':');
+        if (delim == view_name.npos) {
+            // A view that was created with CQL, and isn't an Alternator index.
+            continue;
+        }
+        const auto* tags = db::get_tags_of_table(view);
+        rjson::value index = rjson::empty_object();
+        rjson::add(index, "IndexName", rjson::from_string(view_name.substr(delim + 1)));
+        describe_key_schema(index, *view, &attribute_types, tags);
+        // FIXME: we have to get ProjectionType from the schema when it is added
+        rjson::value projection = rjson::empty_object();
+        rjson::add(projection, "ProjectionType", "ALL");
+        rjson::add(index, "Projection", std::move(projection));
+        if (delim > 0 && view_name[delim - 1] == '!') {
+            rjson::push_back(lsis, std::move(index));
+            continue;
+        }
+        add_index_throughput(index, tags);
+        rjson::push_back(gsis, std::move(index));
+    }
+    rjson::value attribute_definitions = rjson::empty_array();
+    for (const auto& [name, type] : attribute_types) {
+        rjson::value definition = rjson::empty_object();
+        rjson::add(definition, "AttributeName", rjson::from_string(name));
+        rjson::add(definition, "AttributeType", rjson::from_string(type));
+        rjson::push_back(attribute_definitions, std::move(definition));
+    }
+    rjson::value ret = rjson::empty_object();
+    rjson::add(ret, "AttributeDefinitions", std::move(attribute_definitions));
+    rjson::add(ret, "GlobalSecondaryIndexes", std::move(gsis));
+    rjson::add(ret, "LocalSecondaryIndexes", std::move(lsis));
+    rjson::value vector_indexes = rjson::empty_array();
+    for (const index_metadata& im : base.indices()) {
+        const auto& options = im.options();
+        const auto class_name = options.find(db::index::secondary_index::custom_class_option_name);
+        if (class_name != options.end() && class_name->second == "vector_index") {
+            rjson::value index = rjson::empty_object();
+            rjson::add(index, "IndexName", rjson::from_string(im.name()));
+            rjson::add(index, "Options", rjson::from_string_map(std::map<sstring, sstring>(options.begin(), options.end())));
+            rjson::push_back(vector_indexes, std::move(index));
+        }
+    }
+    rjson::add(ret, "VectorIndexes", std::move(vector_indexes));
+    return ret;
+}
+
+std::vector<view_ptr> make_index_views(const schema_ptr& base, const rjson::value& indexes, const gms::feature_service& features) {
+    std::vector<view_ptr> views;
+    const rjson::value* attribute_definitions = rjson::find(indexes, "AttributeDefinitions");
+    if (const auto* gsis = rjson::find(indexes, "GlobalSecondaryIndexes")) {
+        for (const rjson::value& gsi : gsis->GetArray()) {
+            const bool composite_gsi_keys_supported = features.alternator_composite_gsi_keys;
+            const auto [hash_keys, range_keys] = parse_gsi_composite_key_schema(gsi, "GlobalSecondaryIndexes", composite_gsi_keys_supported);
+            auto [builder, tags] = make_gsi_view_builder(*base, view_name(base->cf_name(), rjson::to_string_view(gsi["IndexName"])),
+                    hash_keys, range_keys, *attribute_definitions, composite_gsi_keys_supported);
+            if (const auto* throughput = rjson::find(gsi, "ProvisionedThroughput")) {
+                tags[RCU_TAG_KEY] = std::to_string((*throughput)["ReadCapacityUnits"].GetInt());
+                tags[WCU_TAG_KEY] = std::to_string((*throughput)["WriteCapacityUnits"].GetInt());
+            }
+            add_warm_throughput_tags(tags, gsi);
+            builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(std::move(tags)));
+            views.push_back(build_index_view(std::move(builder), base));
+        }
+    }
+    if (const auto* lsis = rjson::find(indexes, "LocalSecondaryIndexes")) {
+        for (const rjson::value& lsi : lsis->GetArray()) {
+            const auto [hash_key, range_key] = parse_key_schema(lsi, "Local Secondary Index");
+            views.push_back(build_index_view(make_lsi_view_builder(*base,
+                    lsi_name(base->cf_name(), rjson::to_string_view(lsi["IndexName"])), range_key, *attribute_definitions), base));
+        }
+    }
+    return views;
+}
+
+void override_billing_mode(const rjson::value& overrides, std::map<sstring, sstring>& tags, rjson::value& indexes) {
+    const auto source_throughput = get_provisioned_throughput(&tags);
+    const auto* mode_override = rjson::find(overrides, "BillingModeOverride");
+    const auto* throughput_override = rjson::find(overrides, "ProvisionedThroughputOverride");
+    if (mode_override || throughput_override) {
+        // If only the throughput is overridden, the mode is the source's. If
+        // the mode is, the request must be one that CreateTable would accept.
+        // So as in DynamoDB, PROVISIONED needs a throughput also if the source
+        // has one.
+        const auto mode = get_string_attribute(overrides, "BillingModeOverride", source_throughput ? "PROVISIONED" : "PAY_PER_REQUEST");
+        rjson::value request = rjson::empty_object();
+        rjson::add(request, "BillingMode", rjson::from_string(mode));
+        if (throughput_override) {
+            rjson::add(request, "ProvisionedThroughput", rjson::copy(*throughput_override));
+        }
+        set_billing_mode_tags(tags, verify_billing_mode(request));
+    }
+    const bool provisioned = get_provisioned_throughput(&tags).has_value();
+    for (rjson::value& gsi : indexes["GlobalSecondaryIndexes"].GetArray()) {
+        if (!provisioned || mode_override) {
+            // If the mode is overridden with PROVISIONED, the throughput of
+            // each GSI must be overridden too.
+            rjson::remove_member(gsi, "ProvisionedThroughput");
+        } else if (source_throughput && !rjson::find(gsi, "ProvisionedThroughput")) {
+            // The GSI was created before Alternator stored its throughput.
+            // DescribeTable shows it as zeros.
+            rjson::add(gsi, "ProvisionedThroughput", describe_throughput({0, 0}));
+        }
+    }
 }
 
 // Validates the mandatory "Projection" field from a VectorIndexes or
@@ -2210,6 +2517,21 @@ static void validate_and_store_gsi_provisioned_throughput(std::map<sstring, sstr
     tags[WCU_TAG_KEY] = std::to_string(*wcu);
 }
 
+void normalize_index_throughput(const std::map<sstring, sstring>& tags, rjson::value& indexes) {
+    const bool provisioned = get_provisioned_throughput(&tags).has_value();
+    for (rjson::value& gsi : indexes["GlobalSecondaryIndexes"].GetArray()) {
+        // The view will be created only when the restore ends, and then it is
+        // too late to find errors. So already get the tags that it will have.
+        std::map<sstring, sstring> view_tags;
+        validate_and_store_gsi_provisioned_throughput(view_tags, gsi, rjson::to_string_view(gsi["IndexName"]), provisioned, gsi_creator::create_table);
+        add_warm_throughput_tags(view_tags, gsi);
+        // Keep only what is stored in the tags.
+        rjson::remove_member(gsi, "ProvisionedThroughput");
+        rjson::remove_member(gsi, "WarmThroughput");
+        add_index_throughput(gsi, &view_tags);
+    }
+}
+
 create_table_params validate_create_table_request(const rjson::value& request, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode, const char* caller) {
     // We begin by parsing and validating the content of the CreateTable
     // command. We can't inspect the current database schema at this point
@@ -2275,14 +2597,10 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             if (range_key.empty()) {
                 throw api_error::validation("LocalSecondaryIndex requires that the base table have a range key");
             }
-            // FIXME: read and handle "Projection" parameter. This will
-            // require the MV code to copy just parts of the attrs map.
-            schema_builder view_builder(this_smp_shard_count(), keyspace_name, vname);
             auto [view_hash_key, view_range_key] = parse_key_schema(l, "Local Secondary Index");
             if (view_hash_key != hash_key) {
                 throw api_error::validation("LocalSecondaryIndex hash key must match the base table hash key");
             }
-            add_column(view_builder, view_hash_key, *attribute_definitions, column_kind::partition_key);
             unused_attribute_definitions.erase(view_hash_key);
             if (view_range_key.empty()) {
                 throw api_error::validation("LocalSecondaryIndex must specify a sort key");
@@ -2291,23 +2609,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             if (view_range_key == hash_key) {
                 throw api_error::validation("LocalSecondaryIndex sort key cannot be the same as hash key");
             }
-            add_column(view_builder, view_range_key, *attribute_definitions, column_kind::clustering_key, view_range_key != range_key);
-            // Base key columns which aren't part of the index's key need to
-            // be added to the view nonetheless, as (additional) clustering
-            // key(s).
-            if (!range_key.empty() && view_range_key != range_key) {
-                add_column(view_builder, range_key, *attribute_definitions, column_kind::clustering_key);
-            }
-            view_builder.with_column(bytes(executor::ATTRS_COLUMN_NAME), attrs_type(), column_kind::regular_column);
-            // Note above we don't need to add virtual columns, as all
-            // base columns were copied to view. TODO: reconsider the need
-            // for virtual columns when we support Projection.
-            // LSIs have no tags, but Scylla's "synchronous_updates" feature
-            // (which an LSIs need), is actually implemented as a tag so we
-            // need to add it here:
-            std::map<sstring, sstring> tags_map = {{db::SYNCHRONOUS_VIEW_UPDATES_TAG_KEY, "true"}};
-            view_builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(tags_map));
-            view_builders.emplace_back(std::move(view_builder));
+            view_builders.emplace_back(make_lsi_view_builder(*partial_schema, vname, view_range_key, *attribute_definitions));
         }
     }
 
@@ -2329,43 +2631,16 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             }
             std::string vname(view_name(table_name, index_name));
             elogger.trace("Adding GSI {}", index_name);
-            // FIXME: read and handle "Projection" parameter. This will
-            // require the MV code to copy just parts of the attrs map.
-            schema_builder view_builder(this_smp_shard_count(), keyspace_name, vname);
             const auto [view_hash_keys, view_range_keys] = parse_gsi_composite_key_schema(g, "GlobalSecondaryIndexes",
                     composite_gsi_keys_supported);
-
-            // If an attribute is already a real column in the base table
-            // (i.e., a key attribute), we can use it directly as a view key.
-            // Otherwise, we need to add it as a "computed column", which
-            // extracts and deserializes the attribute from the ":attrs" map.
-            for (const auto& view_hash_key : view_hash_keys) {
-                bool view_hash_key_real_column = partial_schema->get_column_definition(to_bytes(view_hash_key));
-                add_column(view_builder, view_hash_key, *attribute_definitions, column_kind::partition_key, !view_hash_key_real_column);
-                unused_attribute_definitions.erase(view_hash_key);
+            auto [view_builder, tags] = make_gsi_view_builder(*partial_schema, vname, view_hash_keys, view_range_keys,
+                    *attribute_definitions, composite_gsi_keys_supported);
+            for (const auto& key : view_hash_keys) {
+                unused_attribute_definitions.erase(key);
             }
-
-            for (const auto& view_range_key : view_range_keys) {
-                bool view_range_key_real_column = partial_schema->get_column_definition(to_bytes(view_range_key));
-                add_column(view_builder, view_range_key, *attribute_definitions, column_kind::clustering_key, !view_range_key_real_column);
-                unused_attribute_definitions.erase(view_range_key);
+            for (const auto& key : view_range_keys) {
+                unused_attribute_definitions.erase(key);
             }
-
-            // Base key columns which aren't part of the index's key need to
-            // be added to the view nonetheless, as (additional) clustering
-            // key(s).
-            // NOTE: DescribeTable's implementation depends on those keys being added AFTER user specified keys.
-            bool spurious_base_key_added_as_range_key = false;
-            if (!std::ranges::contains(view_hash_keys, hash_key) && !std::ranges::contains(view_range_keys, hash_key)) {
-                add_column(view_builder, hash_key, *attribute_definitions, column_kind::clustering_key);
-                spurious_base_key_added_as_range_key = true;
-            }
-            if (!range_key.empty() && !std::ranges::contains(view_hash_keys, range_key) && !std::ranges::contains(view_range_keys, range_key)) {
-                add_column(view_builder, range_key, *attribute_definitions, column_kind::clustering_key);
-                spurious_base_key_added_as_range_key = true;
-            }
-
-            auto tags = make_gsi_tags(composite_gsi_keys_supported, spurious_base_key_added_as_range_key, view_hash_keys, view_range_keys);
             validate_and_store_gsi_provisioned_throughput(tags, g, index_name, bm.provisioned, gsi_creator::create_table);
             add_warm_throughput_tags(tags, g);
             view_builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(std::move(tags)));
@@ -2531,6 +2806,88 @@ create_table_params validate_create_table_request(const rjson::value& request, c
     };
 }
 
+lw_shared_ptr<keyspace_metadata> make_keyspace_for_new_table(service::storage_proxy& proxy, gms::gossiper& gossiper, const std::string& keyspace_name, const std::string& table_name,
+        const std::map<sstring, sstring>& tags_map, const db::tablets_mode_t::mode tablets_mode, bool has_views, bool has_vector_indexes, api::timestamp_type ts,
+        const locator::replication_strategy_config_options* replication) {
+    auto ksm = create_keyspace_metadata(keyspace_name, proxy, gossiper, ts, tags_map, proxy.features(), tablets_mode);
+    if (replication) {
+        ksm->set_strategy_options(*replication);
+    }
+    locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
+    const auto& topo = proxy.local_db().get_token_metadata().get_topology();
+    auto rs = locator::abstract_replication_strategy::create_replication_strategy(ksm->strategy_name(), params, topo);
+
+    // Vector indexes is a new feature that we decided to only support
+    // on tablets.
+    if (has_vector_indexes) {
+        if (!rs->uses_tablets()) {
+            throw api_error::validation("Vector indexes are not supported on tables using vnodes.");
+        }
+    }
+    // Creating an index in tablets mode requires the keyspace to be RF-rack-valid.
+    // GSI and LSI indexes are based on materialized views which require RF-rack-validity to avoid consistency issues.
+    if (has_views || proxy.data_dictionary().get_config().rf_rack_valid_keyspaces()) {
+        try {
+            locator::assert_rf_rack_valid_keyspace(keyspace_name, proxy.local_db().get_token_metadata_ptr(), *rs);
+        } catch (const std::invalid_argument& ex) {
+            if (has_views) {
+                throw api_error::validation(fmt::format("GlobalSecondaryIndexes and LocalSecondaryIndexes on a table "
+                    "using tablets require the number of racks in the cluster to be either 1 or 3"));
+            } else {
+                throw api_error::validation(fmt::format("Cannot create table '{}' with tablets: the configuration "
+                    "option 'rf_rack_valid_keyspaces' is enabled, which enforces that tables using tablets can only be created in clusters "
+                    "that have either 1 or 3 racks", table_name));
+            }
+        }
+    }
+    // Alternator asks for no storage options, so the keyspace it creates
+    // keeps its data locally. restrict_mixed_storage_clusters decides
+    // whether the mix is refused, warned about or allowed -- except for a
+    // cluster which is already mixed, which only ever gets a warning:
+    // refusing the table would not bring it back to either kind.
+    const auto storage_restriction = proxy.local_db().get_config().restrict_mixed_storage_clusters();
+    if (storage_restriction != db::tri_mode_restriction_t::mode::FALSE) {
+        if (proxy.local_db().has_keyspace(keyspace_name)) {
+            // The keyspace can predate the table: nothing stops CREATE KEYSPACE
+            // from naming one and asking for object storage. The table is then
+            // built from that keyspace's metadata rather than from the one
+            // assembled here, so it would inherit the object storage with it.
+            if (proxy.local_db().find_keyspace(keyspace_name).metadata()->get_storage_options().is_object_storage_type()) {
+                auto message = fmt::format("Cannot create table {}: keyspace {} keeps its data in object storage, and an Alternator "
+                                           "table keeps its data in local storage.",
+                                           table_name, keyspace_name);
+                if (storage_restriction == db::tri_mode_restriction_t::mode::TRUE) {
+                    throw api_error::validation(std::move(message));
+                }
+                elogger.warn("{}", message);
+            }
+        } else {
+            switch (proxy.local_db().get_user_storage_kind()) {
+                using enum replica::database::user_storage_kind;
+            case object_storage: {
+                auto message = fmt::format("Cannot create table {}: this cluster keeps its user data in object storage, and an Alternator "
+                                           "table keeps its data in local storage.",
+                                           table_name);
+                if (storage_restriction == db::tri_mode_restriction_t::mode::TRUE) {
+                    throw api_error::validation(std::move(message));
+                }
+                elogger.warn("{}", message);
+                break;
+            }
+            case mixed:
+                elogger.warn("Creating table {}: this cluster keeps some of its user data locally and some in object "
+                             "storage. Such a cluster is not supported.",
+                             table_name);
+                break;
+            case none:
+            case local:
+                break;
+            }
+        }
+    }
+    return ksm;
+}
+
 future<executor::request_return_type> executor::commit_table_creation(
     rjson::value&& request,
     create_table_params&& validated,
@@ -2540,103 +2897,22 @@ future<executor::request_return_type> executor::commit_table_creation(
     throwing_assert(this_shard_id() == 0);
 
     auto builder = std::move(validated.builder);
-    auto view_builders = std::move(validated.view_builders);
     auto keyspace_name = std::move(validated.keyspace_name);
     auto tags_map = std::move(validated.tags_map);
     auto table_name = std::move(validated.table_name);
 
     schema_ptr schema = builder.build();
-    for (auto& view_builder : view_builders) {
-        // Note below we don't need to add virtual columns, as all
-        // base columns were copied to view. TODO: reconsider the need
-        // for virtual columns when we support Projection.
-        for (const column_definition& regular_cdef : schema->regular_columns()) {
-            if (!view_builder.has_column(*cql3::to_identifier(regular_cdef))) {
-                view_builder.with_column(regular_cdef.name(), regular_cdef.type, column_kind::regular_column);
-            }
-        }
-        const bool include_all_columns = true;
-        view_builder.with_view_info(schema, include_all_columns, ""/*where clause*/);
-    }
+    const auto views = std::move(validated.view_builders)
+            | std::views::as_rvalue
+            | std::views::transform([&] (schema_builder&& view_builder) { return build_index_view(std::move(view_builder), schema); })
+            | std::ranges::to<std::vector<view_ptr>>();
 
     size_t retries = _mm.get_concurrent_ddl_retries();
     for (;;) {
         auto group0_guard = co_await _mm.start_group0_operation(std::nullopt, &_stop_as);
         auto ts = group0_guard.write_timestamp();
         utils::chunked_vector<mutation> schema_mutations;
-        auto ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
-        locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
-        const auto& topo = _proxy.local_db().get_token_metadata().get_topology();
-        auto rs = locator::abstract_replication_strategy::create_replication_strategy(ksm->strategy_name(), params, topo);
-
-        // Vector indexes is a new feature that we decided to only support
-        // on tablets.
-        if (validated.has_vector_indexes) {
-            if (!rs->uses_tablets()) {
-                co_return api_error::validation("Vector indexes are not supported on tables using vnodes.");
-            }
-        }
-        // Creating an index in tablets mode requires the keyspace to be RF-rack-valid.
-        // GSI and LSI indexes are based on materialized views which require RF-rack-validity to avoid consistency issues.
-        if (!view_builders.empty() || _proxy.data_dictionary().get_config().rf_rack_valid_keyspaces()) {
-            try {
-                locator::assert_rf_rack_valid_keyspace(keyspace_name, _proxy.local_db().get_token_metadata_ptr(), *rs);
-            } catch (const std::invalid_argument& ex) {
-                if (!view_builders.empty()) {
-                    co_return api_error::validation(fmt::format("GlobalSecondaryIndexes and LocalSecondaryIndexes on a table "
-                        "using tablets require the number of racks in the cluster to be either 1 or 3"));
-                } else {
-                    co_return api_error::validation(fmt::format("Cannot create table '{}' with tablets: the configuration "
-                        "option 'rf_rack_valid_keyspaces' is enabled, which enforces that tables using tablets can only be created in clusters "
-                        "that have either 1 or 3 racks", table_name));
-                }
-            }
-        }
-        // Alternator asks for no storage options, so the keyspace it creates
-        // keeps its data locally. restrict_mixed_storage_clusters decides
-        // whether the mix is refused, warned about or allowed -- except for a
-        // cluster which is already mixed, which only ever gets a warning:
-        // refusing the table would not bring it back to either kind.
-        const auto storage_restriction = _proxy.local_db().get_config().restrict_mixed_storage_clusters();
-        if (storage_restriction != db::tri_mode_restriction_t::mode::FALSE) {
-            if (_proxy.local_db().has_keyspace(keyspace_name)) {
-                // The keyspace can predate the table: nothing stops CREATE KEYSPACE
-                // from naming one and asking for object storage. The table is then
-                // built from that keyspace's metadata rather than from the one
-                // assembled here, so it would inherit the object storage with it.
-                if (_proxy.local_db().find_keyspace(keyspace_name).metadata()->get_storage_options().is_object_storage_type()) {
-                    auto message = fmt::format("Cannot create table {}: keyspace {} keeps its data in object storage, and an Alternator "
-                                               "table keeps its data in local storage.",
-                                               table_name, keyspace_name);
-                    if (storage_restriction == db::tri_mode_restriction_t::mode::TRUE) {
-                        co_return api_error::validation(std::move(message));
-                    }
-                    elogger.warn("{}", message);
-                }
-            } else {
-                switch (_proxy.local_db().get_user_storage_kind()) {
-                    using enum replica::database::user_storage_kind;
-                case object_storage: {
-                    auto message = fmt::format("Cannot create table {}: this cluster keeps its user data in object storage, and an Alternator "
-                                               "table keeps its data in local storage.",
-                                               table_name);
-                    if (storage_restriction == db::tri_mode_restriction_t::mode::TRUE) {
-                        co_return api_error::validation(std::move(message));
-                    }
-                    elogger.warn("{}", message);
-                    break;
-                }
-                case mixed:
-                    elogger.warn("Creating table {}: this cluster keeps some of its user data locally and some in object "
-                                 "storage. Such a cluster is not supported.",
-                                 table_name);
-                    break;
-                case none:
-                case local:
-                    break;
-                }
-            }
-        }
+        auto ksm = make_keyspace_for_new_table(_proxy, _gossiper, keyspace_name, table_name, tags_map, tablets_mode, !views.empty(), validated.has_vector_indexes, ts);
         bool table_already_exists = false;
         try {
             schema_mutations = service::prepare_new_keyspace_announcement(_proxy.local_db(), ksm, ts);
@@ -2663,10 +2939,16 @@ future<executor::request_return_type> executor::commit_table_creation(
         }
         std::vector<schema_ptr> schemas;
         schemas.push_back(schema);
-        for (schema_builder& view_builder : view_builders) {
-            schemas.push_back(view_builder.build());
-        }
+        schemas.append_range(views);
         co_await service::prepare_new_column_families_announcement(schema_mutations, _proxy, *ksm, schemas, ts);
+        // A new table doesn't have point-in-time recovery until
+        // UpdateContinuousBackups enables it, whatever its keyspace or the
+        // cluster sets.
+        if (const auto& opt = *db::cluster_config_registry::find(db::cluster_config_registry::option_name::continuous_backup_enabled);
+                db::cluster_config_registry::is_supported(opt, _proxy.features())) {
+            schema_mutations.push_back(db::schema_tables::make_scylla_table_configs_mutation(
+                    keyspace_name, table_name, {{sstring(opt.name), "false"}}, ts));
+        }
         if (ksm->uses_tablets()) {
             co_await mark_view_schemas_as_built(schema_mutations, schemas, ts, _proxy);
         }
@@ -2685,8 +2967,8 @@ future<executor::request_return_type> executor::commit_table_creation(
             auto resource = auth::make_data_resource(schema->ks_name(), schema->cf_name());
             co_await auth::grant_applicable_permissions(
                 *client_state.get_auth_service(), *client_state.user(), resource, mc);
-            for (const schema_builder& view_builder : view_builders) {
-                resource = auth::make_data_resource(view_builder.ks_name(), view_builder.cf_name());
+            for (const view_ptr& view : views) {
+                resource = auth::make_data_resource(view->ks_name(), view->cf_name());
                 co_await auth::grant_applicable_permissions(
                     *client_state.get_auth_service(), *client_state.user(), resource, mc);
             }
@@ -3285,28 +3567,16 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                         }
 
                         elogger.trace("Adding GSI {}", index_name);
-                        // FIXME: read and handle "Projection" parameter. This will
-                        // require the MV code to copy just parts of the attrs map.
-                        schema_builder view_builder(this_smp_shard_count(), keyspace_name, vname);
                         const bool composite_gsi_keys_supported = p.local().features().alternator_composite_gsi_keys;
                         const auto [view_hash_keys, view_range_keys] = parse_gsi_composite_key_schema(it->value, "GlobalSecondaryIndexUpdates",
                                 composite_gsi_keys_supported);
-                        // If an attribute is already a real column in the base
-                        // table (i.e., a key attribute in the base table),
-                        // we can use it directly as a view key. Otherwise, we
-                        // need to add it as a "computed column", which extracts
-                        // and deserializes the attribute from the ":attrs" map.
-                        for (const auto& view_hash_key : view_hash_keys) {
-                            bool view_hash_key_real_column =
-                                schema->get_column_definition(to_bytes(view_hash_key));
-                            add_column(view_builder, view_hash_key, *attribute_definitions, column_kind::partition_key, !view_hash_key_real_column);
-                            unused_attribute_definitions.erase(view_hash_key);
+                        auto [view_builder, tags] = make_gsi_view_builder(*schema, vname, view_hash_keys, view_range_keys,
+                                *attribute_definitions, composite_gsi_keys_supported);
+                        for (const auto& key : view_hash_keys) {
+                            unused_attribute_definitions.erase(key);
                         }
-                        for (const auto& view_range_key : view_range_keys) {
-                            bool view_range_key_real_column =
-                                schema->get_column_definition(to_bytes(view_range_key));
-                            add_column(view_builder, view_range_key, *attribute_definitions, column_kind::clustering_key, !view_range_key_real_column);
-                            unused_attribute_definitions.erase(view_range_key);
+                        for (const auto& key : view_range_keys) {
+                            unused_attribute_definitions.erase(key);
                         }
                         // Surprisingly, although DynamoDB checks for unused
                         // AttributeDefinitions in CreateTable, it does not
@@ -3316,39 +3586,16 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                                 "AttributeDefinitions defines spurious attributes not used by any KeySchema: {}",
                                 unused_attribute_definitions));
                         }
-                        // Base key columns which aren't part of the index's key need to
-                        // be added to the view nonetheless, as (additional) clustering
-                        // key(s).
-                        // NOTE: DescribeTable's implementation depends on those keys being added AFTER user specified keys.
-                        bool spurious_base_key_added_as_range_key = false;
-                        for (auto& def : schema->primary_key_columns()) {
-                            std::string_view target_view = def.name_as_text();
-                            if  (!std::ranges::contains(view_hash_keys, target_view) && !std::ranges::contains(view_range_keys, target_view)) {
-                                view_builder.with_column(def.name(), def.type, column_kind::clustering_key);
-                                spurious_base_key_added_as_range_key = true;
-                            }
-                        }
                         // As in CreateTable, but the table's billing mode can
                         // only be read back from its stored throughput - a table
                         // with none is PAY_PER_REQUEST, which is also what
                         // DescribeTable reports for it.
                         const bool table_provisioned = get_provisioned_throughput(db::get_tags_of_table(schema)).has_value();
-                        auto tags = make_gsi_tags(composite_gsi_keys_supported, spurious_base_key_added_as_range_key, view_hash_keys, view_range_keys);
                         validate_and_store_gsi_provisioned_throughput(tags, it->value, index_name, table_provisioned, gsi_creator::update_table);
                         check_gsi_warm_throughput_units(it->value, index_name);
                         add_warm_throughput_tags(tags, it->value);
                         view_builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(std::move(tags)));
-                        // Note below we don't need to add virtual columns, as all
-                        // base columns were copied to view. TODO: reconsider the need
-                        // for virtual columns when we support Projection.
-                        for (const column_definition& regular_cdef : schema->regular_columns()) {
-                            if (!view_builder.has_column(*cql3::to_identifier(regular_cdef))) {
-                                view_builder.with_column(regular_cdef.name(), regular_cdef.type, column_kind::regular_column);
-                            }
-                        }
-                        const bool include_all_columns = true;
-                        view_builder.with_view_info(schema, include_all_columns, ""/*where clause*/);
-                        new_views.emplace_back(view_builder.build());
+                        new_views.emplace_back(build_index_view(std::move(view_builder), schema));
                     } else if (op == "Delete") {
                         elogger.trace("Deleting GSI {}", index_name);
                         if (!p.local().data_dictionary().has_schema(keyspace_name, vname)) {
@@ -5827,35 +6074,6 @@ static locator::replication_strategy_config_options get_network_topology_options
         options.emplace(dc, std::to_string(rf));
     }
     return options;
-}
-
-future<executor::request_return_type> executor::describe_continuous_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
-    _stats.api_operations.describe_continuous_backups++;
-    // Unlike most operations which return ResourceNotFound when the given
-    // table doesn't exists, this operation returns a TableNoteFoundException.
-    // So we can't use the usual get_table() wrapper and need a bit more code:
-    std::string table_name = get_table_name(request);
-    sstring ks_name = seastar::format("{}{}", executor::KEYSPACE_NAME_PREFIX, table_name);
-    maybe_audit(audit_info, audit::statement_category::QUERY, ks_name, table_name, "DescribeContinuousBackups", request);
-    schema_ptr schema;
-    try {
-        schema = _proxy.data_dictionary().find_schema(ks_name, table_name);
-    } catch(data_dictionary::no_such_column_family&) {
-        // DynamoDB returns validation error even when table does not exist
-        // and the table name is invalid.
-        validate_table_name(table_name);
-
-        throw api_error::table_not_found(
-                fmt::format("Table {} not found", table_name));
-    }
-    rjson::value desc = rjson::empty_object();
-    rjson::add(desc, "ContinuousBackupsStatus", "DISABLED");
-    rjson::value pitr = rjson::empty_object();
-    rjson::add(pitr, "PointInTimeRecoveryStatus", "DISABLED");
-    rjson::add(desc, "PointInTimeRecoveryDescription", std::move(pitr));
-    rjson::value response = rjson::empty_object();
-    rjson::add(response, "ContinuousBackupsDescription", std::move(desc));
-    co_return rjson::print(std::move(response));
 }
 
 static std::optional<unsigned> get_initial_tablet_count(const std::map<sstring, sstring>& tags_map,

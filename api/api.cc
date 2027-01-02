@@ -15,6 +15,7 @@
 #include "sstable_dicts.hh"
 #include "token_metadata.hh"
 #include "commitlog.hh"
+#include "continuous_backup.hh"
 #include "gossiper.hh"
 #include "failure_detector.hh"
 #include "column_family.hh"
@@ -124,9 +125,9 @@ future<> unset_thrift_controller(http_context& ctx) {
     return ctx.http_server.set_routes([&ctx] (routes& r) { unset_thrift_controller(ctx, r); });
 }
 
-future<> set_server_storage_service(http_context& ctx, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, service::raft_group0_client& group0_client) {
-    return ctx.http_server.set_routes([&ctx, &ss, &ssc, &group0_client] (routes& r) {
-            set_storage_service(ctx, r, ss, ssc, group0_client);
+future<> set_server_storage_service(http_context& ctx, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, sharded<db::pitr::archiver>& archiver, service::raft_group0_client& group0_client) {
+    return ctx.http_server.set_routes([&ctx, &ss, &ssc, &archiver, &group0_client] (routes& r) {
+            set_storage_service(ctx, r, ss, ssc, archiver, group0_client);
         });
 }
 
@@ -168,6 +169,21 @@ future<> set_server_sstables_loader(http_context& ctx, sharded<sstables_loader>&
 
 future<> unset_server_sstables_loader(http_context& ctx) {
     return ctx.http_server.set_routes([&ctx] (routes& r) { unset_sstables_loader(ctx, r); });
+}
+
+future<> set_server_tablet_restore(http_context& ctx, sharded<sstables_loader>& sst_loader, sharded<db::pitr::restorer>& restorer,
+        sharded<cql3::query_processor>& qp) {
+    return ctx.http_server.set_routes([&] (routes& r) {
+        set_tablet_restore(ctx, r, sst_loader, restorer, qp);
+        set_restorable_range(r, qp);
+    });
+}
+
+future<> unset_server_tablet_restore(http_context& ctx) {
+    return ctx.http_server.set_routes([&ctx] (routes& r) {
+        unset_tablet_restore(ctx, r);
+        unset_restorable_range(r);
+    });
 }
 
 future<> set_server_view_builder(http_context& ctx, sharded<db::view::view_builder>& vb, sharded<gms::gossiper>& g) {
@@ -334,6 +350,15 @@ future<> set_server_commitlog(http_context& ctx, sharded<replica::database>& db)
 
 future<> unset_server_commitlog(http_context& ctx) {
     return ctx.http_server.set_routes([&ctx] (routes& r) { unset_commitlog(ctx, r); });
+}
+
+future<> set_server_continuous_backup(http_context& ctx, sharded<db::pitr::replayer>& replayer,
+        sharded<db::pitr::history_uploader>& history_uploader) {
+    return ctx.http_server.set_routes([&] (routes& r) { set_continuous_backup(r, replayer, history_uploader); });
+}
+
+future<> unset_server_continuous_backup(http_context& ctx) {
+    return ctx.http_server.set_routes([] (routes& r) { unset_continuous_backup(r); });
 }
 
 future<> set_server_task_manager(http_context& ctx, sharded<tasks::task_manager>& tm, lw_shared_ptr<db::config> cfg, sharded<gms::gossiper>& gossiper) {

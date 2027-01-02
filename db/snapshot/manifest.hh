@@ -29,6 +29,7 @@ namespace db {
     struct snapshot_tablet_entry;
     struct snapshot_sstable_entry;
     struct snapshot_node_entry;
+    struct snapshot_cut;
 }
 
 namespace db::snapshot {
@@ -128,6 +129,56 @@ struct manifest_json : public json::json_base {
         void register_params();
     };
 
+    // Where in the commitlogs of a node are the writes that the backup may not
+    // have: in each shard, all of them are after its position. These are plain
+    // numbers and not an object for each shard, because the writer of JSON
+    // copies them several times without yielding.
+    struct node_positions : public json::json_base {
+        json::json_element<sstring> host_id;
+        // One of each for every shard of the node, by its number. The segment
+        // ids are without the number of the shard (replay_position::base_id()).
+        json::json_list<uint64_t> segment_ids;
+        json::json_list<uint64_t> positions;
+        // The first object of the archived commitlog of this node that can have
+        // these writes: see db::pitr::archive_object_id. Unset if this wasn't
+        // known.
+        json::json_element<uint64_t> first_object;
+
+        node_positions();
+        node_positions(const node_positions& e);
+        node_positions& operator=(const node_positions& e);
+    private:
+        void register_params();
+    };
+
+    // Only in the manifest of a table with continuous backup: what a restore to
+    // a point in time needs if it starts from this backup. All the times are in
+    // microseconds since the epoch, like write timestamps.
+    struct continuous_backup_info : public json::json_base {
+        // The backup can be used only for later points in time.
+        json::json_element<int64_t> cut_time;
+        // The latest write in the backup, if there is any.
+        json::json_element<int64_t> max_write_timestamp;
+        // When the table was last truncated, if it was.
+        json::json_element<int64_t> last_truncate_time;
+        // Which period of the continuous backup of the table this backup was
+        // taken in: the time when it began (db::pitr::backup_period).
+        json::json_element<int64_t> period_start;
+        // The nodes that were in the cluster, including nodes without data of
+        // the table.
+        json::json_chunked_list<node_positions> nodes;
+        // The nodes that had left the cluster. All their writes are in the
+        // backup. A node in neither list joined later.
+        json::json_chunked_list<sstring> left_nodes;
+
+        continuous_backup_info();
+        continuous_backup_info(const db::snapshot_cut& cut);
+        continuous_backup_info(const continuous_backup_info& e);
+        continuous_backup_info& operator=(const continuous_backup_info& e);
+    private:
+        void register_params();
+    };
+
     json::json_element<info> manifest;
     json::json_element<node_info> node;
     json::json_element<snapshot_info> snapshot;
@@ -135,6 +186,7 @@ struct manifest_json : public json::json_base {
     json::json_chunked_list<sstable_info> sstables;
     json::json_chunked_list<tablet_info> tablets;
     json::json_chunked_list<node_info> nodes;
+    json::json_element<continuous_backup_info> continuous_backup;
 
     manifest_json();
     manifest_json(manifest_json&& e);

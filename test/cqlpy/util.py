@@ -579,14 +579,10 @@ def paging_plan_rederivations(cql):
 #     while the clock was forward has a future timestamp and can shadow a
 #     later write to the same row. The writes a test itself makes are not a
 #     problem - the Python driver timestamps them on the client side, so the
-#     server's offset doesn't reach them - but schema changes are written by
-#     the server. Creating or dropping a table while the clock is moved
-#     forward is still safe, because Scylla gives each schema change a
-#     timestamp later than that of the previous schema change (see
-#     generate_group0_state_id()), even if the clock went backwards. So a
-#     table created after the offset is reset - even with the same name as a
-#     table dropped while the clock was forward, which new_test_table() may
-#     reuse - is not shadowed by that drop.
+#     server's offset doesn't reach them. Schema changes are also not a
+#     problem, although the server generates their timestamps: these don't
+#     include the offset (see generate_group0_state_id()). So it is fine to
+#     create or drop a table while the clock is moved forward.
 #  2. Updating system.config only affects the node we are connected to, so
 #     this only works on a single-node cluster - which is what cqlpy tests.
 #

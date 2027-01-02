@@ -1485,6 +1485,10 @@ future<utils::chunked_vector<utils::gcp::storage::object_info>> utils::gcp::stor
         path += fmt::format("{}maxResults={}", psep, pager.max_results);
         psep = "&";
     }
+    if (!pager.start_offset.empty()) {
+        path += fmt::format("{}startOffset={}", psep, pager.start_offset);
+        psep = "&";
+    }
     if (!pager.token.empty()) {
         path += fmt::format("{}pageToken={}", psep, pager.token);
         psep = "&";

@@ -7,6 +7,7 @@
  */
 
 #include "storage_service.hh"
+#include "api/continuous_backup.hh"
 #include "api/api.hh"
 #include "api/data_dictionary.hh"
 #include "api/api-doc/column_family.json.hh"
@@ -397,11 +398,24 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
         auto task_id = co_await sst_loader.local().download_new_sstables(table_id, std::move(location), std::move(sstables), scope, primary_replica_only);
         co_return json::json_return_type(fmt::to_string(task_id));
     });
+}
 
-    ss::tablet_aware_restore.set(r, [&ctx, &sst_loader](std::unique_ptr<http::request> req) -> future<json_return_type> {
+void unset_sstables_loader(http_context& ctx, routes& r) {
+    ss::load_new_ss_tables.unset(r);
+    ss::start_restore.unset(r);
+}
+
+void set_tablet_restore(http_context& ctx, routes& r, sharded<sstables_loader>& sst_loader, sharded<db::pitr::restorer>& restorer, sharded<cql3::query_processor>& qp) {
+    ss::tablet_aware_restore.set(r, [&ctx, &sst_loader, &restorer, &qp](std::unique_ptr<http::request> req) -> future<json_return_type> {
+        if (req->has_query_param("point_in_time")) {
+            co_return json::json_return_type(fmt::to_string(co_await restore_to_point_in_time(*req, restorer, qp.local())));
+        }
         std::string keyspace = req->get_query_param("keyspace");
         std::string table = req->get_query_param("table");
         std::string snapshot = req->get_query_param("snapshot");
+        if (snapshot.empty()) {
+            throw httpd::bad_param_exception("one of the parameters snapshot and point_in_time is needed");
+        }
         std::string source_keyspace = req->get_query_param("source_keyspace");
         std::string source_table = req->get_query_param("source_table");
         if (source_keyspace.empty()) {
@@ -483,9 +497,7 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
     });
 }
 
-void unset_sstables_loader(http_context& ctx, routes& r) {
-    ss::load_new_ss_tables.unset(r);
-    ss::start_restore.unset(r);
+void unset_tablet_restore(http_context& ctx, routes& r) {
     ss::tablet_aware_restore.unset(r);
 }
 
@@ -707,9 +719,9 @@ rest_reset_cleanup_needed(sharded<service::storage_service>& ss, std::unique_ptr
 
 static
 future<json::json_return_type>
-rest_decommission(sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, std::unique_ptr<http::request> req) {
+rest_decommission(sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, sharded<db::pitr::archiver>& archiver, std::unique_ptr<http::request> req) {
         apilog.info("decommission");
-        return ss.local().decommission(ssc).then([] {
+        return ss.local().decommission(ssc, archiver).then([] {
             return make_ready_future<json::json_return_type>(json_void());
         });
 }
@@ -1474,7 +1486,7 @@ gated(sharded<service::storage_service>&, seastar::httpd::json_request_function 
     return fn;
 }
 
-void set_storage_service(http_context& ctx, routes& r, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, service::raft_group0_client& group0_client) {
+void set_storage_service(http_context& ctx, routes& r, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, sharded<db::pitr::archiver>& archiver, service::raft_group0_client& group0_client) {
     ss::get_token_endpoint.set(r, gated(ss, rest_bind(rest_get_token_endpoint, ctx, ss)));
     ss::get_release_version.set(r, gated(ss, rest_bind(rest_get_release_version, ss)));
     ss::get_scylla_release_version.set(r, gated(ss, rest_bind(rest_get_scylla_release_version, ss)));
@@ -1488,7 +1500,7 @@ void set_storage_service(http_context& ctx, routes& r, sharded<service::storage_
     ss::cdc_streams_check_and_repair.set(r, gated(ss, rest_bind(rest_cdc_streams_check_and_repair, ss)));
     ss::cleanup_all.set(r, gated(ss, rest_bind(rest_cleanup_all, ss)));
     ss::reset_cleanup_needed.set(r, gated(ss, rest_bind(rest_reset_cleanup_needed, ss)));
-    ss::decommission.set(r, gated(ss, rest_bind(rest_decommission, ss, ssc)));
+    ss::decommission.set(r, gated(ss, rest_bind(rest_decommission, ss, ssc, archiver)));
     ss::move.set(r, gated(ss, rest_bind(rest_move, ss)));
     ss::remove_node.set(r, gated(ss, rest_bind(rest_remove_node, ss)));
     ss::exclude_node.set(r, gated(ss, rest_bind(rest_exclude_node, ss)));

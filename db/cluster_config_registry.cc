@@ -27,6 +27,7 @@
 #include <seastar/core/thread.hh>
 
 #include "db/object_storage_endpoint_param.hh"
+#include "db/pitr/pitr.hh"
 #include "gms/feature_service.hh"
 #include "replica/logstor/logstor_fwd.hh"
 #include "types/types.hh"
@@ -71,6 +72,12 @@ config_value parse_compaction_controller(std::string_view value);
 config_value parse_object_storage_endpoints(std::string_view value);
 seastar::sstring canonicalize_object_storage_endpoints(std::string_view value);
 config_value parse_sstable_data_format(std::string_view value);
+config_value parse_continuous_backup_location(std::string_view value);
+seastar::sstring canonicalize_continuous_backup_location(std::string_view value);
+
+// The feature that gates all the options of point-in-time recovery (continuous_backup_*):
+// gms::feature_service::point_in_time_recovery.
+constexpr std::string_view point_in_time_recovery_feature = "POINT_IN_TIME_RECOVERY";
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -349,6 +356,80 @@ constexpr std::array registry_options = {
         .default_value = int64_t(2048),
         .valid_range = integer_range{.min = 0, .max = 1024 * 1024},
     },
+    // Point-in-time recovery (continuous backup), see docs/dev/point-in-time-recovery.md.
+    // Setting continuous_backup_enabled to true at TABLE scope is refused for a table that
+    // can't have it; at KEYSPACE or CLUSTER scope such tables are skipped.
+    // Needs an entry of object_storage_endpoints, and continuous_backup_enabled needs it, so
+    // it is registered between them (see options()).
+    option{
+        .name = option_name::continuous_backup_location,
+        .description = "Where continuous backups are stored, as a JSON object: {\"endpoint\": <the name of an entry of "
+                "object_storage_endpoints>, \"bucket\": <bucket>, \"prefix\": <optional key prefix>}",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view(""),
+        .custom_parser = parse_continuous_backup_location,
+        .custom_expected_description = "a JSON object with the members endpoint, bucket and, optionally, prefix",
+        .custom_canonicalizer = canonicalize_continuous_backup_location,
+        .feature = point_in_time_recovery_feature,
+    },
+    // Set when continuous_backup_location is set for the first time. See db::pitr::location.
+    option{
+        .name = option_name::continuous_backup_directory,
+        .description = "The directory of this cluster in continuous_backup_location",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view(""),
+        .feature = point_in_time_recovery_feature,
+        .internal = true,
+    },
+    option{
+        .name = option_name::continuous_backup_enabled,
+        .description = "Back up every write of the table continuously, so that it can be restored to any point in time "
+                "within continuous_backup_retention_seconds. Needs continuous_backup_location",
+        .scopes = table_oriented_scopes,
+        .default_value = false,
+        .feature = point_in_time_recovery_feature,
+    },
+    option{
+        .name = option_name::continuous_backup_retention_seconds,
+        .description = "How far back, in seconds, a table with continuous_backup_enabled can be restored. "
+                "The value of a keyspace or a table can't be higher than the cluster's, because all the tables share the same archived commitlog",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(35 * 24 * 3600),
+        // Ten years is as good as forever, and far from any overflow when added to a clock.
+        .valid_range = integer_range{.min = 1, .max = 10 * 365 * 24 * 3600},
+        .feature = point_in_time_recovery_feature,
+    },
+    option{
+        .name = option_name::continuous_backup_sealing_seconds,
+        .description = "How often, in seconds, each node uploads the new writes of the tables with continuous_backup_enabled. "
+                "A table can't be restored to a more recent time than the last upload. Each upload is a paid request to the object "
+                "storage, so a shorter interval costs more. The last changes of the schemas of these tables are also saved there this often",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(120),
+        .valid_range = integer_range{.min = 5, .max = 3600},
+        .feature = point_in_time_recovery_feature,
+    },
+    option{
+        .name = option_name::continuous_backup_snapshot_interval_seconds,
+        .description = "How often, in seconds, a snapshot is taken of the tables with continuous_backup_enabled, and uploaded. A restore starts "
+                "from a snapshot, and then writes again what was written after it. So with a longer interval restores take longer, but "
+                "continuous backup may need less storage. It doesn't change the times that a table can be restored to",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(30 * 60),
+        .valid_range = integer_range{.min = 60, .max = 7 * 24 * 3600},
+        .feature = point_in_time_recovery_feature,
+    },
+    option{
+        .name = option_name::continuous_backup_max_pending_mb,
+        .description = "How much disk space, in MB, each node may use for old commitlog files that wait to be uploaded, for example "
+                "because the object storage is unreachable. It is divided equally between the node's shards. When a shard's part "
+                "is full, its writes stop as soon as its commitlog is full too. "
+                "0 means a tenth of the disk",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(0),
+        .valid_range = integer_range{.min = 0, .max = int64_t(1) << 40},
+        .feature = point_in_time_recovery_feature,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
@@ -364,7 +445,9 @@ static_assert(all_registry_options_are_single_domain(),
         "A cluster config option must not mix table-oriented (KEYSPACE/TABLE) and "
         "node-oriented (DATACENTER/RACK/NODE) scopes");
 
-// The feature names of options removed from the registry; see retired_feature_names().
+// The feature names of options removed from the registry; see retired_feature_names(). An
+// option gated by a declared feature (option::feature) adds nothing here: its feature stays
+// declared in gms::feature_service.
 constexpr std::array<std::string_view, 0> retired_option_features = {};
 
 // The order of the floating-point numbers, for the interval a floating_point_range is. It is
@@ -585,6 +668,21 @@ seastar::sstring canonicalize_object_storage_endpoints(std::string_view value) {
     return seastar::sstring(db::object_storage_endpoint_param::canonical_list_json(value));
 }
 
+config_value parse_continuous_backup_location(std::string_view value) {
+    try {
+        if (auto error = validate_text(db::pitr::canonical_location_json(value))) {
+            throw marshal_exception(*error);
+        }
+    } catch (const std::invalid_argument& e) {
+        throw marshal_exception(e.what());
+    }
+    return value;
+}
+
+seastar::sstring canonicalize_continuous_backup_location(std::string_view value) {
+    return seastar::sstring(db::pitr::canonical_location_json(value));
+}
+
 template <typename T>
 static T custom_parse_as(const option& opt, std::string_view value) {
     auto parsed = opt.custom_parser(value);
@@ -781,7 +879,7 @@ seastar::future<> add_test_only_option_on_all_shards(seastar::sharded<gms::featu
         add_test_only_option(opt);
         // feature::enable() runs the feature's listeners, which expect a seastar thread.
         return seastar::async([&fs, opt] {
-            fs.add_cluster_config_option_feature(opt.name).enable();
+            fs.add_cluster_config_option_feature(opt).enable();
         });
     });
 }

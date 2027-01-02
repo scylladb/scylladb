@@ -46,7 +46,6 @@
 #include "types/user.hh"
 #include "utils/managed_string.hh"
 #include "view_info.hh"
-#include "validation.hh"
 #include "index/secondary_index_manager.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
@@ -142,9 +141,14 @@ future<std::map<sstring, sstring>> keyspace_config_options(query_processor& qp, 
 }
 
 future<std::map<sstring, sstring>> cluster_config_options(query_processor& qp) {
-    return read_configs_column(qp,
+    auto configs = co_await read_configs_column(qp,
             format("SELECT configs FROM system_schema.{} WHERE cluster_name = ?", db::schema_tables::SCYLLA_CLUSTERS),
             {sstring(db::schema_tables::CLUSTER_CONFIG_SINGLETON_KEY)});
+    std::erase_if(configs, [] (const auto& config) {
+        const auto* opt = db::cluster_config_registry::find(config.first);
+        return opt && opt->internal;
+    });
+    co_return configs;
 }
 
 std::optional<sstring> get_config_option(const std::map<sstring, sstring>& configs, std::string_view config_name) {
@@ -394,6 +398,24 @@ void append_create_statement_options(description& desc, const std::vector<descri
     desc.create_statement = managed_string(create_statement);
 }
 
+// Sorts option names in the order in which the options are registered. An option can depend
+// only on options registered before it (see db::cluster_config_registry::options()), so
+// statements that set the options one by one in this order can be replayed. The options that
+// this node's registry does not know come last, in alphabetical order.
+std::vector<sstring> in_registration_order(const std::set<sstring>& option_names) {
+    std::vector<sstring> result;
+    result.reserve(option_names.size());
+    for (const auto& opt : db::cluster_config_registry::options()) {
+        if (auto it = option_names.find(sstring(opt.name)); it != option_names.end()) {
+            result.push_back(*it);
+        }
+    }
+    std::ranges::copy_if(option_names, std::back_inserter(result), [] (const sstring& name) {
+        return !db::cluster_config_registry::find(name);
+    });
+    return result;
+}
+
 // One scope of a scope object's resolution chain together with the full stored `configs`
 // map at that scope. The first entry of a chain is the described scope itself.
 struct scope_chain_entry {
@@ -417,15 +439,15 @@ struct scope_chain_entry {
 // at the described scope itself (its scope mask cannot be checked, but its presence
 // proves a registry that knew it accepted it here). WITH INTERNALS output stays pure
 // replayable CQL: stored options only, no comments. Returns an empty string when there is
-// nothing to say.
+// nothing to say. The lines are in registration order, see in_registration_order().
 managed_string make_scope_create_statement(const sstring& alter_target, db::cluster_config_registry::scope described_scope,
         const std::vector<scope_chain_entry>& chain, bool with_comments) {
     std::string result;
+    std::set<sstring> option_names;
+    for (const auto& [option_name, value] : chain.front().configs) {
+        option_names.insert(option_name);
+    }
     if (with_comments) {
-        std::set<sstring> option_names;
-        for (const auto& [option_name, value] : chain.front().configs) {
-            option_names.insert(option_name);
-        }
         for (const auto& entry : chain) {
             for (const auto& [option_name, value] : entry.configs) {
                 const auto* opt = db::cluster_config_registry::find(option_name);
@@ -434,7 +456,7 @@ managed_string make_scope_create_statement(const sstring& alter_target, db::clus
                 }
             }
         }
-        for (const auto& option_name : option_names) {
+        for (const auto& option_name : in_registration_order(option_names)) {
             std::vector<config_scope_value> values;
             for (const auto& entry : chain) {
                 values.push_back({entry.scope, get_config_option(entry.configs, option_name)});
@@ -453,12 +475,12 @@ managed_string make_scope_create_statement(const sstring& alter_target, db::clus
             result += "\n";
         }
     } else {
-        for (const auto& [option_name, value] : chain.front().configs) {
+        for (const auto& option_name : in_registration_order(option_names)) {
             result += alter_target;
             result += " WITH ";
             result += option_name;
             result += " = ";
-            result += format_config_option_value(option_name, value);
+            result += format_config_option_value(option_name, chain.front().configs.at(option_name));
             result += ";\n";
         }
         if (!result.empty() && result.back() == '\n') {
@@ -772,12 +794,11 @@ future<utils::chunked_vector<description>> table(config_snapshot& snapshot, cons
         throw exceptions::invalid_request_exception(format("Table '{}' not found in keyspace '{}'", name, ks_meta->name()));
     }
     
-    auto s = validation::validate_column_family(db, ks_meta->name(), name);
-    if (s->is_view()) { 
+    auto schema = table->schema();
+    if (schema->is_view()) {
         throw exceptions::invalid_request_exception("Cannot use DESC TABLE on materialized View. (Did you mean DESC MATERIALIZED VIEW)?");
     }
 
-    auto schema = table->schema();
     auto idxs = table->get_index_manager().list_indexes();
     auto views = table->views();
     utils::chunked_vector<description> result;

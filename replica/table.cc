@@ -57,6 +57,7 @@
 #include "db/snapshot_types.hh"
 #include "db/extensions.hh"
 #include "query/query-result-writer.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/view/view.hh"
 #include "db/view/view_update_generator.hh"
 #include "utils/error_injection.hh"
@@ -4152,6 +4153,7 @@ table::table(schema_ptr schema, config config, sstables::table_storage_handle_pt
     , _commitlog(nullptr)
     , _readonly(true)
     , _durable_writes(true)
+    , _being_restored(db::pitr::is_being_restored(*_schema))
     , _sstables_manager(sst_manager)
     , _index_manager(this->as_data_dictionary())
     , _flush_barrier(format("[table {}.{}] flush_barrier", _schema->ks_name(), _schema->cf_name()))
@@ -5142,10 +5144,17 @@ future<> database::snapshot_table_on_all_shards(sharded<database>& sharded_db, c
                         .index_size = int64_t(ssm.index_size),
                     };
                 }) | std::ranges::to<utils::chunked_vector<db::snapshot_sstable_entry>>();
+            std::optional<api::timestamp_type> max_timestamp;
+            for (const auto& ssts : sstable_sets) {
+                for (const auto& sst : *ssts) {
+                    max_timestamp = std::max(max_timestamp.value_or(sst.max_timestamp), sst.max_timestamp);
+                }
+            }
 
             co_await ssc(db::snapshot_entries{
                 .sstables = std::move(sstables), 
-                .tablets = std::move(tablets)
+                .tablets = std::move(tablets),
+                .max_timestamp = max_timestamp,
             });
 
             // A failure from here on leaves rows and references behind, under the
@@ -5674,6 +5683,7 @@ void table::set_schema(schema_ptr s) {
     }
     const bool large_data_guardrail_toggled = large_data_guardrail_enabled(*s) != large_data_guardrail_enabled(*_schema);
     _schema = std::move(s);
+    _being_restored = db::pitr::is_being_restored(*_schema);
     if (_logstor_index) {
         _logstor_index->set_table_schema(_schema);
         _logstor_index->set_cache_enabled(_schema->caching_options().enabled());

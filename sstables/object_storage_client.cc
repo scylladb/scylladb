@@ -14,6 +14,7 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/util/memory-data-source.hh>
 #include <fmt/core.h>
 
 #include "utils/log.hh"
@@ -117,29 +118,20 @@ static std::string endpoint_label(const db::object_storage_endpoint_param& ep) {
     return fmt::format("{}:{}", url.host, url.port);
 }
 
-// Bytes moved to and from objects. The backends count them, and the storage
-// manager keeps one client wrapper per endpoint per shard, so the labels are
-// unique here.
+// Bytes moved to and from objects. The backends count them.
 class object_storage_byte_metrics {
     seastar::metrics::metric_groups _metrics;
 public:
-    object_storage_byte_metrics(const db::object_storage_endpoint_param& ep, std::function<utils::object_storage_bytes()> bytes) {
+    object_storage_byte_metrics(const db::object_storage_endpoint_param& ep, uint64_t client_id, std::function<utils::object_storage_bytes()> bytes) {
         namespace sm = seastar::metrics;
-        std::vector<sm::label_instance> labels{sm::label("type")(ep.type()), sm::label("endpoint")(endpoint_label(ep))};
-        try {
-            _metrics.add_group("object_storage", {
-                sm::make_counter("total_read_bytes", [bytes] { return bytes().read; },
-                        sm::description("Total number of bytes read from objects"), labels),
-                sm::make_counter("total_write_bytes", [bytes] { return bytes().written; },
-                        sm::description("Total number of bytes written to objects"), labels),
-            });
-        } catch (const seastar::metrics::double_registration& e) {
-            // An endpoint dropped from the configuration keeps its client for as
-            // long as sstables reference it, so a client created after the same
-            // endpoint is added back can find the labels taken. Losing the metrics
-            // is not a reason to fail the operation that created the client.
-            osclog.warn("Not reporting object storage bytes for {}: {}", ep.key(), e.what());
-        }
+        std::vector<sm::label_instance> labels{sm::label("type")(ep.type()), sm::label("endpoint")(endpoint_label(ep)),
+                sm::label("client_id")(fmt::to_string(client_id))};
+        _metrics.add_group("object_storage", {
+            sm::make_counter("total_read_bytes", [bytes] { return bytes().read; },
+                    sm::description("Total number of bytes read from objects"), labels),
+            sm::make_counter("total_write_bytes", [bytes] { return bytes().written; },
+                    sm::description("Total number of bytes written to objects"), labels),
+        });
     }
 };
 
@@ -156,7 +148,7 @@ public:
     s3_client_wrapper(const db::object_storage_endpoint_param& ep, shard_client_factory cf, s3::group_connections connections)
         : _client(make_s3_client(ep, std::bind_front(&s3_client_wrapper::shard_client, this), std::move(connections)))
         , _cf(std::move(cf))
-        , _byte_metrics(ep, [this] { return _client->bytes(); })
+        , _byte_metrics(ep, _client->client_id(), [this] { return _client->bytes(); })
     {
         _client->report_object_storage_metrics({.type = ep.type(), .endpoint = endpoint_label(ep)});
     }
@@ -189,16 +181,28 @@ public:
     data_source make_download_source(object_name name, abort_source* as) override {
         return _client->make_chunked_download_source(name.str(), s3::full_range, as);
     }
+    data_source make_ranged_download_source(object_name name, uint64_t offset, uint64_t length, abort_source* as) override {
+        if (length == 0) {
+            // S3 can't be asked for an empty range.
+            return data_source(std::make_unique<util::memory_data_source>(std::vector<temporary_buffer<char>>()));
+        }
+        // Not make_chunked_download_source(), which needs many requests if the
+        // caller is slower than S3.
+        return _client->make_download_source(name.str(), s3::range{offset, length}, as);
+    }
     future<bool> object_exists(object_name name, abort_source* as) override {
         return _client->object_exists(name.str(), as);
+    }
+    future<uint64_t> get_object_size(object_name name, abort_source* as) override {
+        return _client->get_object_size(name.str(), as);
     }
     future<object_storage_attributes> get_object_metadata(object_name name, abort_source* as) override {
         auto info = co_await _client->get_object_info(name.str(), as);
         co_return std::move(info.metadata);
     }
-    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as) override {
+    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as, std::string start_after) override {
         return abstract_lister::make<s3::client::bucket_lister>(_client, std::move(bucket), std::move(prefix), std::move(filter),
-                100, 512 / sizeof(std::optional<directory_entry>), as);
+                100, 512 / sizeof(std::optional<directory_entry>), as, std::move(start_after));
     }
     future<> upload_file(std::filesystem::path path, object_name name, utils::upload_progress& up, seastar::abort_source* as) override {
         return _client->upload_file(std::move(path), name.str(), up, as);
@@ -238,6 +242,7 @@ static shared_ptr<gcp::storage::client> make_gcs_client(const db::object_storage
 class gs_client_wrapper : public sstables::object_storage_client {
     shared_ptr<gcp::storage::client> _client;
     std::function<shared_ptr<gcp::storage::client>()> _shard_client;
+    uint64_t _client_id;
     utils::object_storage_metrics_labels _metrics_labels;
     object_storage_byte_metrics _byte_metrics;
 public:
@@ -250,8 +255,9 @@ public:
             }
             return dynamic_pointer_cast<gs_client_wrapper>(lc)->_client;
         })
-        , _metrics_labels{.type = ep.type(), .endpoint = endpoint_label(ep), .class_name = "all"}
-        , _byte_metrics(ep, [this] { return _client->bytes(); })
+        , _client_id(utils::next_object_storage_client_id())
+        , _metrics_labels{.type = ep.type(), .endpoint = endpoint_label(ep), .class_name = "all", .client_id = fmt::to_string(_client_id)}
+        , _byte_metrics(ep, _client_id, [this] { return _client->bytes(); })
     {
         // One http client serves every scheduling group on this shard, hence the
         // fixed class label.
@@ -297,17 +303,24 @@ public:
     data_source make_download_source(object_name name, abort_source* as) override {
         return _client->create_download_source(name.bucket(), name.object(), as);
     }
+    data_source make_ranged_download_source(object_name name, uint64_t offset, uint64_t length, abort_source* as) override {
+        return _client->create_ranged_download_source(name.bucket(), name.object(), offset, length, as);
+    }
     future<bool> object_exists(object_name name, abort_source* as) override {
         return _client->object_exists(name.bucket(), name.object(), as);
+    }
+    future<uint64_t> get_object_size(object_name name, abort_source* as) override {
+        const auto info = co_await _client->get_object_info(name.bucket(), name.object(), as);
+        co_return info.size;
     }
     future<object_storage_attributes> get_object_metadata(object_name name, abort_source* as) override {
         auto info = co_await _client->get_object_info(name.bucket(), name.object(), as);
         co_return make_attributes(info.metadata);
     }
-    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as) override {
+    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as, std::string start_after) override {
         class list_impl : public abstract_lister::impl {
             shared_ptr<gcp::storage::client> _client;
-            std::string _bucket, _prefix;
+            std::string _bucket, _prefix, _start_after;
             lister::filter_type _filter;
             utils::gcp::storage::bucket_paging _paging;
             utils::chunked_vector<utils::gcp::storage::object_info> _info;
@@ -316,12 +329,13 @@ public:
             seastar::optimized_optional<seastar::abort_source::subscription> _caller_sub;
 
         public:
-            list_impl(shared_ptr<gcp::storage::client> client, std::string bucket, std::string prefix, lister::filter_type filter, seastar::abort_source* as)
+            list_impl(shared_ptr<gcp::storage::client> client, std::string bucket, std::string prefix, lister::filter_type filter, seastar::abort_source* as, std::string start_after)
                 : _client(std::move(client))
                 , _bucket(std::move(bucket))
                 , _prefix(std::move(prefix))
+                , _start_after(std::move(start_after))
                 , _filter(std::move(filter))
-                , _paging(1000)
+                , _paging(1000, _start_after)
                 , _pos(0)
             {
                 if (as) {
@@ -355,6 +369,10 @@ public:
                         break;
                     }
                     auto& item = _info[_pos++];
+                    if (item.name == _start_after) {
+                        // Unlike S3's start-after, startOffset includes it.
+                        continue;
+                    }
                     directory_entry ent{item.name.substr(_prefix.size())};
                     if (_filter && !_filter(dir, ent)) {
                         continue;
@@ -369,7 +387,7 @@ public:
                 co_return;
             }
         };
-        return abstract_lister::make<list_impl>(_client, std::move(bucket), std::move(prefix), std::move(filter), as);
+        return abstract_lister::make<list_impl>(_client, std::move(bucket), std::move(prefix), std::move(filter), as, std::move(start_after));
     }
     future<> upload_file(std::filesystem::path path, object_name name, utils::upload_progress& up, seastar::abort_source* as) override {
         auto f = co_await open_file_dma(path.string(), open_flags::ro);

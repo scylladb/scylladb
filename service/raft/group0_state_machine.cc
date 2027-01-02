@@ -20,6 +20,7 @@
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
+#include <seastar/util/defer.hh>
 #include "schema/schema_mutations.hh"
 #include "schema/frozen_schema.hh"
 #include "serialization_visitors.hh"
@@ -326,10 +327,18 @@ future<> group0_state_machine::merge_and_apply(group0_state_machine_merger& merg
 
     std::optional<storage_service::state_change_hint> topology_state_change_hint;
     modules_to_reload modules_to_reload;
+    const auto notify = [&] (bool applied) {
+        if (_in_memory_state_machine_enabled) {
+            for (const auto& e : modules_to_reload.entries) {
+                _client.notify_table_changed({.table = e.table, .key = &e.pk, .applied = applied});
+            }
+        }
+    };
 
     co_await std::visit(make_visitor(
     [&] (schema_change& chng) -> future<> {
         modules_to_reload = get_modules_to_reload(chng.mutations);
+        notify(false);
         if (_in_memory_state_machine_enabled) {
             co_await _mm.merge_schema_from(locator::host_id{cmd.creator_id.uuid()}, std::move(chng.mutations));
         } else {
@@ -346,6 +355,7 @@ future<> group0_state_machine::merge_and_apply(group0_state_machine_merger& merg
     },
     [&] (topology_change& chng) -> future<> {
         modules_to_reload = get_modules_to_reload(chng.mutations);
+        notify(false);
         // Only system.tablets mutations change the tablet metadata, so the hint describes
         // all of its changes, also when it is empty. It is always engaged here.
         topology_state_change_hint = {
@@ -356,6 +366,7 @@ future<> group0_state_machine::merge_and_apply(group0_state_machine_merger& merg
     },
     [&] (mixed_change& chng) -> future<> {
         modules_to_reload = get_modules_to_reload(chng.mutations);
+        notify(false);
         topology_state_change_hint.emplace();
         if (_in_memory_state_machine_enabled) {
             co_await _mm.merge_schema_from(locator::host_id{cmd.creator_id.uuid()}, std::move(chng.mutations));
@@ -365,6 +376,7 @@ future<> group0_state_machine::merge_and_apply(group0_state_machine_merger& merg
     },
     [&] (write_mutations& muts) -> future<> {
         modules_to_reload = get_modules_to_reload(muts.mutations);
+        notify(false);
         co_await write_mutations_to_database(_ss, _sp, cmd.creator_addr, std::move(muts.mutations));
     }
     ), cmd.change);
@@ -379,7 +391,8 @@ future<> group0_state_machine::merge_and_apply(group0_state_machine_merger& merg
             co_await _ss.topology_transition(std::move(*topology_state_change_hint));
         }
         co_await utils::get_local_injector().inject("group0_state_machine_pause_before_reload_modules", utils::wait_for_message(60s));
-        co_await reload_modules(std::move(modules_to_reload));
+        co_await reload_modules(modules_to_reload);
+        notify(true);
     }
 
     co_await _sp.mutate_locally({std::move(history)}, nullptr);
@@ -504,6 +517,7 @@ future<> group0_state_machine::load_snapshot(raft::snapshot_id id) {
     auto read_apply_mutex_holder = co_await _client.hold_read_apply_mutex(_abort_source);
     if (_in_memory_state_machine_enabled) {
         co_await reload_state();
+        _client.notify_table_changed({.applied = true});
     }
 }
 
@@ -623,6 +637,8 @@ future<> group0_state_machine::transfer_snapshot(raft::server_id from_id, raft::
     // TODO ensure atomicity of snapshot application in presence of crashes (see TODO in `apply`)
 
     auto read_apply_mutex_holder = co_await _client.hold_read_apply_mutex(as);
+    _client.notify_table_changed({.applied = false});
+    const auto notify = defer([this] () noexcept { _client.notify_table_changed({.applied = true}); });
 
     if (_in_memory_state_machine_enabled) {
         try {

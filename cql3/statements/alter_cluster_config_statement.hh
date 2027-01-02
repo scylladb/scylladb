@@ -72,6 +72,9 @@ public:
     std::unique_ptr<prepared_statement> prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) override;
 
 protected:
+    bool needs_guard(query_processor& qp, service::query_state& state) const override;
+    future<::shared_ptr<messages::result_message>> execute(query_processor& qp, service::query_state& state, const query_options& options,
+            std::optional<service::group0_guard> guard) const override;
     audit::audit_info_ptr audit_info() const override {
         return audit::create_audit_info(category(), sstring(), sstring());
     }

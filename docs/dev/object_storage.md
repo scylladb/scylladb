@@ -52,7 +52,9 @@ object_storage_endpoints:
 The `storage_manager` keeps one client per address, and entries with the same
 `uri` share it. An sstable that is already open, and an upload in progress,
 keep the client they were opened with. When no entry names an address any
-more, the `storage_manager` drops its client from the map.
+more, the `storage_manager` retires its client: whoever holds it keeps using
+it, with the credentials it had, and the client is closed when the node stops.
+An entry that names the address again gets a new client.
 
 A live update of the list (from `scylla.yaml` on SIGHUP, from `system.config`,
 or from cluster config) can change only the credentials of an entry that keeps
@@ -623,6 +625,9 @@ which the exact reference name is derived, while `snapshot_nodes`, `snapshot_tab
 `snapshot_keyspaces` and `snapshot_tables` record who participated and what the schema
 looked like. The `snapshots` row is the commit marker for a cluster snapshot, and
 `snapshot_attempts` lists the tag's attempts and which one committed.
+For tables with continuous backup there are also rows in `snapshot_cuts`, with what a
+point-in-time restore needs to continue from the snapshot, see
+[point-in-time-recovery.md](point-in-time-recovery.md#the-cut).
 
 ### Attempts
 
@@ -647,11 +652,11 @@ If an attempt fails/crashes/etc, a re-take basically repeats steps 2-5. The fail
 ### Write order
 
 The coordinator writes the attempt into the request entry and into `snapshot_attempts`,
-then the schema rows (`snapshot_keyspaces`, `snapshot_tables`) under the attempt name,
-before fanning out the per-node RPCs. This is what makes a crashed attempt enumerable
-from the catalog.
+then the schema rows (`snapshot_keyspaces`, `snapshot_tables`) and the static row of
+`snapshot_cuts` under the attempt name, before fanning out the per-node RPCs. This is
+what makes a crashed attempt enumerable from the catalog.
 Each node inserts its `snapshot_sstables`/`snapshot_nodes`/`snapshot_tablets` rows, and only then
-it creates its snapshot `refs/`.
+it creates its snapshot `refs/`. Its `snapshot_cuts` row is last.
 The coordinator commits the attempt and writes the snapshots marker last, after all nodes succeeded,
 then collects the failed attempts of the tag.
 
@@ -764,6 +769,15 @@ Each node uploads its snapshotted components into the refs-based layout under th
 and creates a backup reference `bucket/bk/sstables/3gqe…tor/refs/backups/<tag>/<gen>` before uploading, so the uploaded sstable is pinned exactly like a native object-storage one. As uploads complete, the node's `snapshot_sstables` rows flip to state=remote_and_local (or remote, when the local snapshot files are removed after upload).
 Finally one manifest per destination is written at `bucket/bk/snapshots/ks/t/tagalong/manifest.json` and `snapshot_remote_locations` flips to the final state.
 The backup ref is the uploaded SSTable's only claim; if multiple backups reference the SSTable, it is destroyed on object storage when the last ref goes.
+A failed or aborted backup keeps its refs, because another backup of the same tag can use the same refs.
+If a node is asked to upload a table of a snapshot while it already uploads it to the same location for another backup of the same tag, it waits until that upload ends, and then uploads only what is still missing.
+After an abort, the coordinator stops the uploads on each node, and the backup ends after they end. An upload can still continue in these cases:
+- The connection between the coordinator and the node breaks.
+- S3 completes a call that was in progress at the time of the abort.
+- The node or the coordinator runs an older version.
+
+A node that shuts down also stops its uploads, and the backup fails. A new backup of the same tag can complete it.
+
 This mechanism doesn't touch `system.sstables` registry, that is only used for remote object storage tables. 
 On local disk nothing new appears; with --move-files the snapshot directory contents are removed.
 

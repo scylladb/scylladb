@@ -134,7 +134,9 @@ def test_table_s_for_export_only(dynamodb):
 def enable_pitr(table, timeout=120):
     client = table.meta.client
 
-    # We need to enable PITR on AWS, but not on scylla (in fact the call itself in scylla is not handled and will fail).
+    # We need to enable PITR on AWS, but not on scylla, where export doesn't
+    # need it (and enabling it needs a continuous_backup_location, which these
+    # tests don't set).
     if not is_aws(table):
         return client
 
@@ -1469,17 +1471,6 @@ def test_export_table_unsupported_format_ion(test_table_s_for_export_only, scyll
             TableArn=table_arn,
             S3Bucket='my-bucket',
             ExportFormat='ION',
-        )
-
-
-# Test that call to UpdateContinuousBackups is rejected.
-def test_update_continuous_backups_rejected(test_table_s_for_export_only, scylla_only):
-    client = test_table_s_for_export_only.meta.client
-
-    with pytest.raises(ClientError, match='UnknownOperationException.*UpdateContinuousBackups'):
-        client.update_continuous_backups(
-            TableName=test_table_s_for_export_only.name,
-            PointInTimeRecoverySpecification={'PointInTimeRecoveryEnabled': True}
         )
 
 

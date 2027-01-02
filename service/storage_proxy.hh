@@ -76,6 +76,7 @@ class feature_service;
 }
 
 namespace db {
+class cluster_config_manager;
 class system_keyspace;
 struct snapshot_options;
 enum class large_data_violation_type : uint8_t;
@@ -521,7 +522,8 @@ private:
             tracing::trace_state_ptr tr_state,
             write_stats& stats,
             allow_hints,
-            is_cancellable);
+            is_cancellable,
+            std::optional<clock_type::time_point> timeout = {});
 
     void maybe_update_view_backlog_of(locator::host_id, std::optional<db::view::update_backlog>);
 
@@ -587,7 +589,8 @@ public:
     }
 
     // Start/stop the remote part of `storage_proxy` that is required for performing distributed queries.
-    void start_remote(netw::messaging_service&, gms::gossiper&, migration_manager&, sharded<db::system_keyspace>& sys_ks, sharded<paxos::paxos_store>& paxos_store, raft_group0_client&, topology_state_machine&, const db::view::view_building_state_machine&);
+    void start_remote(netw::messaging_service&, gms::gossiper&, migration_manager&, sharded<db::system_keyspace>& sys_ks, sharded<paxos::paxos_store>& paxos_store, raft_group0_client&, topology_state_machine&, const db::view::view_building_state_machine&,
+            sharded<db::cluster_config_manager>&);
     future<> stop_remote();
 
     gms::inet_address my_address() const noexcept;
@@ -795,8 +798,9 @@ public:
     // Inspired by Cassandra's StorageProxy.sendToHintedEndpoints but without
     // hinted handoff support, and just one target. See also
     // send_to_live_endpoints() - another take on the same original function.
+    // Without a timeout, the default depends on the type.
     future<> send_to_endpoint(frozen_mutation_and_schema fm_a_s, locator::effective_replication_map_ptr ermp, locator::host_id target, host_id_vector_topology_change pending_endpoints, db::write_type type,
-            tracing::trace_state_ptr tr_state, allow_hints, is_cancellable);
+            tracing::trace_state_ptr tr_state, allow_hints, is_cancellable, std::optional<clock_type::time_point> timeout = {});
 
     // Send a mutation to a specific remote target as a hint.
     // Unlike regular mutations during write operations, hints are sent on the streaming connection
@@ -814,12 +818,19 @@ public:
 
     /**
      * Performs snapshot on keyspace/tables. To snapshot all tables in a keyspace, put "ks: ''" in map
+     *
+     * If `as` is given and is aborted, stops waiting for the snapshot and fails, but the snapshot
+     * may still be taken later. Then this must be called on shard 0.
      */
-    future<> snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts);
+    future<> snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts, abort_source* as = nullptr);
 
     // True while a cluster snapshot request of `tag` is queued or running. The request stays in the
     // topology state until the coordinator finalizes it, after the commit marker is written.
     future<bool> snapshot_in_progress(sstring tag);
+
+    // Waits until no cluster snapshot whose tag passes the filter is queued or running. It doesn't
+    // matter who requested them, and if they succeed. Must be called on shard 0.
+    future<> wait_for_snapshots(noncopyable_function<bool(const sstring& tag)> filter, abort_source& as);
 
     /*
      * Executes data query on the whole cluster.

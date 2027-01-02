@@ -16,6 +16,7 @@
 #include <seastar/core/loop.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/util/short_streams.hh>
 
@@ -47,10 +48,14 @@
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/assert.hh"
 
+using namespace std::chrono_literals;
+
 extern logging::logger snap_log;
 
 static constexpr auto cluster_backup_task_type = "cluster backup";
 static constexpr auto cluster_clear_snapshot_task_type = "cluster clear snapshot";
+// The number of nodes that an aborted backup stops at the same time.
+static constexpr size_t max_concurrent_stops = 100;
 
 template<> 
 struct std::hash<db::snapshot_dc_location> {
@@ -121,6 +126,9 @@ static std::optional<data_dictionary::storage_options> snapshot_storage_options(
 
 future<> db::snapshot::collect_snapshot_residue(replica::database& db, const std::unordered_set<sstring>& datacenters, const sstring& name,
         const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth) {
+    for (const auto& [ks_name, table_name] : tables) {
+        co_await sth.delete_snapshot_cut(name, ks_name, table_name, api::new_timestamp());
+    }
     auto nodes = co_await sth.get_snapshot_nodes(name, {}, {}, db::consistency_level::QUORUM);
     std::set<std::pair<std::string, std::string>> partitions;
     for (const auto& n : nodes) {
@@ -223,6 +231,9 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
     if (!committed_name) {
         throw std::runtime_error(fmt::format("Snapshot '{}' has no committed attempt", snapshot_name));
     }
+    // Two backups of one snapshot can run at the same time, for example when a user starts the
+    // same backup again. The id lets an abort stop only the uploads of this backup.
+    const auto run_id = db::backup_run_id::create_random_id();
     // The request checked these tables before the snapshot existed, so another backup of
     // the same tag may have taken it without them since.
     if (!named_tables.empty()) {
@@ -284,7 +295,24 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
 
     total_progress.total = (std::distance(nodes_for_location.begin(), nodes_for_location.end()) + dc_locations.size() /* manifests */) * ks_tables.size();
 
-    co_await coroutine::parallel_for_each(ks_tables, [&](const std::pair<sstring, sstring>& pair) -> future<>{
+    // After an abort, each node that got an upload request gets one stop, and its upload requests then fail.
+    // So the uploads end before the backup ends. docs/dev/object_storage.md lists the exceptions.
+    std::unordered_set<locator::host_id> uploading_nodes;
+    auto stop_uploads = [&ms = snap_ctl.ms(), &uploading_nodes, &snapshot_name, run_id] {
+        return max_concurrent_for_each(uploading_nodes, max_concurrent_stops, [&ms, &snapshot_name, run_id] (locator::host_id node) -> future<> {
+            try {
+                co_await ser::snapshot_backup_rpc_verbs::send_stop_snapshot_backup(&ms, node, run_id);
+            } catch (...) {
+                snap_log.warn("Cannot stop the backup {} of {} on {}: {}", run_id, snapshot_name, node, std::current_exception());
+            }
+        });
+    };
+    auto stopped = make_ready_future<>();
+    auto stop_sub = as.subscribe([&stopped, &stop_uploads] () noexcept {
+        stopped = futurize_invoke(stop_uploads);
+    });
+
+    auto processed = co_await coroutine::as_future(seastar::parallel_for_each(ks_tables, [&](const std::pair<sstring, sstring>& pair) -> future<>{
         auto [keyspace, table] = pair;
         snap_log.info("Processing {}, {}:{}", snapshot_name, keyspace, table);
 
@@ -417,16 +445,21 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
 
             auto sstable_ids = sstables | std::views::transform([](auto& e) { return e.sstable_id; }) | std::ranges::to<utils::chunked_vector<sstables::sstable_id>>();
 
-            snap_log.info("Requesting backup of {}: {}", node.node, sstable_ids);
+            snap_log.info("Requesting backup {} of {}: {}", run_id, node.node, sstable_ids);
 
+            // No node gets a request after an abort. The stop follows the request on the same connection.
+            as.check();
+            uploading_nodes.insert(node.node);
             try {
                 // For an object-storage table dst.prefix already names the
                 // data location
                 auto prefix = remote_table ? dst.prefix : db::snapshot::sstables_location(dst.prefix);
-                co_await ser::snapshot_backup_rpc_verbs::send_backup_snapshot_sstables(&snap_ctl.ms(), node.node, tid, *committed_name, dst.endpoint, dst.bucket, prefix, first_token, last_token, std::move(sstable_ids), remove_on_uploaded);
+                co_await ser::snapshot_backup_rpc_verbs::send_backup_snapshot_sstables(&snap_ctl.ms(), node.node, tid, *committed_name, dst.endpoint, dst.bucket, prefix, first_token, last_token, std::move(sstable_ids), remove_on_uploaded, run_id);
                 total_progress.completed += 1;
             } catch (...) {
-                snap_log.error("Exception requesting backup of {}:{} from {}", snapshot_name, sstable_ids, node.node);
+                snap_log.log(as.abort_requested() ? log_level::info : log_level::error,
+                        "The backup of {}, {}:{} on {} failed: {}", snapshot_name, keyspace, table, node.node, std::current_exception());
+                as.check(); // After an abort, the backup fails with the abort.
                 throw; // fail the whole process already
             }
         });
@@ -434,6 +467,14 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
         snap_log.info("Generate manifests for {} {}:{}", snapshot_name, keyspace, table);
 
         auto tables = co_await sth.get_snapshot_tables(*committed_name, keyspace, table);
+
+        auto cut = co_await sth.get_snapshot_cut(*committed_name, keyspace, table);
+        if (cut && !cut->is_complete()) {
+            // Not expected, because the snapshot isn't committed before all the
+            // nodes wrote theirs. The backup itself is still good.
+            snap_log.warn("Snapshot '{}' of {}.{} can't be used to restore to a point in time: the cut of a node is missing", snapshot_name, keyspace, table);
+            cut.reset();
+        }
 
         auto& manager = db.get_sstables_manager(*schema);
 
@@ -497,6 +538,12 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
                 }
             }
 
+            // A restore reads what all the nodes wrote, so this isn't only of the
+            // nodes of this destination.
+            if (cut) {
+                manifest.continuous_backup = manifest_json::continuous_backup_info(*cut);
+            }
+
             auto client = manager.get_endpoint_client(dst.endpoint);
             auto prefix = db::snapshot::snapshot_meta_location(dst.prefix, t, snapshot_name);
             output_stream<char> out(client->make_upload_sink(sstables::object_name(dst.bucket, prefix, "manifest.json"), sstables::object_storage_attributes{}, &as));
@@ -505,7 +552,10 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
             total_progress.completed += 1;
         });
 
-    });
+    }));
+    stop_sub = {};
+    co_await std::move(stopped);
+    co_await std::move(processed);
 
     for (auto& loc : new_locations) {
         loc.state = remove_on_uploaded ? db::snapshot_state::remote : db::snapshot_state::remote_and_local;
@@ -748,9 +798,7 @@ static future<> mark_sstable_backed_up(db::snapshot_ctl& snap, const std::string
 }
 
 future<>
-db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move) {
-    snap_log.info("Got backup request for snapshot {}, table {}, sstables {} ({}:{}) -> {}", tag, table_id, sstable_ids, first_token, last_token, location);
-
+db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, abort_source& as, bool skip_backed_up) {
     auto& db = snap.db().local();
     // This is not super efficient. We need to match files on disk, but we do want to use 
     // "proper" ids like sstable_id for designating tables to backup. We could open files
@@ -794,6 +842,14 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
         throw std::runtime_error(fmt::format("Backup of snapshot {}: the snapshot catalog has {} of the {} requested SSTables",
                 tag, sstables.size(), sstable_ids.size()));
     }
+    if (skip_backed_up) {
+        sstables.erase(std::remove_if(sstables.begin(), sstables.end(), [] (const db::snapshot_sstable_entry& e) {
+            return e.state >= db::snapshot_state::remote_and_local;
+        }), sstables.end());
+        if (sstables.empty()) {
+            co_return;
+        }
+    }
 
     snap_log.debug("Found {} sstables not yet backed up", sstables.size());
 
@@ -811,14 +867,14 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
             }
             auto ref_name = sstables::object_name(os.bucket, table_prefix, e.sstable_id,
                     sstables::object_storage_backup_ref_name(backup_id, desc->generation));
-            co_await client->put_object(std::move(ref_name), memory_data_sink_buffers{}, sstables::object_storage_attributes{});
+            co_await client->put_object(std::move(ref_name), memory_data_sink_buffers{}, sstables::object_storage_attributes{}, &as);
             // The snapshot can be cleared before this backup reference is created, and the
             // clear can then delete the components. The clear deletes the snapshot reference
             // before it looks for other references, so if the snapshot reference still exists,
             // the clear sees the backup reference and keeps the components.
             auto snapshot_ref = sstables::object_name(os.bucket, table_prefix, e.sstable_id,
                     sstables::object_storage_snapshot_ref_name(tag, desc->generation));
-            if (!co_await client->object_exists(std::move(snapshot_ref))) {
+            if (!co_await client->object_exists(std::move(snapshot_ref), &as)) {
                 throw std::runtime_error(fmt::format("Cannot back up sstable_id={}: snapshot {} does not hold its components", e.sstable_id, backup_id));
             }
             snap_log.debug("Marking {} as backed up in place", e.sstable_id);
@@ -887,10 +943,23 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
             | std::views::chunk(size_t(std::ceil(double(base_names.size())/this_smp_shard_count())))
             | std::ranges::to<std::vector>()
             ;
-    co_await snap.db().invoke_on_all([&](auto& db) -> future<> {
+    // An abort source for the uploads of each shard.
+    sharded<abort_source> shard_as;
+    co_await shard_as.start();
+    auto aborted = make_ready_future<>();
+    auto abort_shards = [&aborted, &shard_as] () noexcept {
+        aborted = shard_as.invoke_on_all(&abort_source::request_abort);
+    };
+    auto abort_sub = as.subscribe(abort_shards);
+    // subscribe() does not call the function if the abort came before.
+    if (!abort_sub) {
+        abort_shards();
+    }
+    auto uploaded = co_await coroutine::as_future(snap.db().invoke_on_all([&](auto& db) -> future<> {
         if (this_shard_id() >= chunks.size()) {
             co_return;
         }
+        auto& local_as = shard_as.local();
         std::exception_ptr p;
 
         auto chunk = chunks[this_shard_id()];
@@ -909,15 +978,10 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
 
             auto gen = (*gen_info).generation;
             auto ref_name = sstables::object_name(location.bucket, table_prefix, sstables::object_storage_backup_ref_name(user_tag, gen));
-            co_await client->put_object(ref_name, memory_data_sink_buffers{}, sstables::object_storage_attributes{}); // any exception here can just propagate
+            co_await client->put_object(ref_name, memory_data_sink_buffers{}, sstables::object_storage_attributes{}, &local_as); // any exception here can just propagate
 
             bool any_failed = false;
             co_await coroutine::parallel_for_each(info.filenames, [&](std::string_view name) -> future<> {
-                auto units = co_await manager.dir_semaphore().get_units(1);
-
-                // Pre-upload break point. For testing abort in actual s3 client usage.
-                co_await utils::get_local_injector().inject("backup_task_pre_upload", utils::wait_for_message(std::chrono::minutes(2)));
-
                 auto component_name = dir / name;
                 auto destination = sstables::object_name(location.bucket, table_prefix, name);
 
@@ -926,17 +990,21 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
                 bool error = false;
 
                 try {
-                    auto exists = co_await client->object_exists(destination);
+                    auto units = co_await manager.dir_semaphore().get_units(1, local_as);
+                    auto exists = co_await client->object_exists(destination, &local_as);
 
                     if (exists) {
                         snap_log.trace("Object {} already exists. Skipping...", destination);
                     } else {
+                        // Tests pause the backup here. The wait ignores an abort, so upload_file() must stop on the abort.
+                        co_await utils::get_local_injector().inject("backup_task_pre_upload", utils::wait_for_message(2min));
                         utils::upload_progress dummy;
-                        co_await client->upload_file(component_name, std::move(destination), dummy);
+                        co_await client->upload_file(component_name, std::move(destination), dummy, &local_as);
                     }
                 } catch (...) {
                     error = true; // we might have written parts
-                    snap_log.error("Error uploading {}: {:t}", component_name.native(), std::current_exception());
+                    snap_log.log(local_as.abort_requested() ? log_level::debug : log_level::error,
+                            "Error uploading {}: {:t}", component_name.native(), std::current_exception());
                     if (!p) {
                         p = std::current_exception();
                     }
@@ -949,11 +1017,7 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
             });
 
             if (any_failed) {
-                try {
-                    co_await client->delete_object(ref_name);
-                } catch (...) {
-                    // nothing to do here...
-                }
+                // Keep the reference, because another backup of the same snapshot can use it.
                 co_return; // don't update status.
             }
 
@@ -988,7 +1052,10 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
         if (p) {
             co_await coroutine::return_exception_ptr(std::move(p));
         }
-    });
+    }));
+    abort_sub = {};
+    co_await std::move(aborted).finally([&shard_as] { return shard_as.stop(); });
+    co_await std::move(uploaded);
 }
 
 // The bound restore uses for reading manifests (sstables_loader.cc), applied to locations and, within each, to prefixes.

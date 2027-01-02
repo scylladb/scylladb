@@ -141,6 +141,9 @@ namespace {
                 system_keyspace::VIEW_BUILDING_TASKS,
                 system_keyspace::CLIENT_ROUTES,
                 system_keyspace::REPAIR_TASKS,
+                system_keyspace::TABLE_RESTORES,
+                system_keyspace::CONTINUOUS_BACKUP_PERIODS,
+                system_keyspace::CONTINUOUS_BACKUP_SCHEMAS,
             };
             if (builder.ks_name() == system_keyspace::NAME && tables.contains(builder.cf_name())) {
                 builder.set_is_group0_table();
@@ -1357,6 +1360,78 @@ schema_ptr system_keyspace::client_routes() {
     return schema;
 }
 
+schema_ptr system_keyspace::table_restores() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, TABLE_RESTORES);
+        return schema_builder(this_smp_shard_count(), NAME, TABLE_RESTORES, std::make_optional(id))
+                .with_column("keyspace_name", utf8_type, column_kind::partition_key)
+                .with_column("table_name", utf8_type, column_kind::clustering_key)
+                .with_column("table_id", uuid_type)
+                .with_column("status", utf8_type)
+                .with_column("error", utf8_type)
+                .with_column("source_keyspace_name", utf8_type)
+                .with_column("source_table_name", utf8_type)
+                .with_column("source_table_id", uuid_type)
+                .with_column("restore_writetime", long_type)
+                .with_column("restore_after_writetime", long_type)
+                .with_column("snapshot_name", utf8_type)
+                .with_column("warnings", utf8_type)
+                .with_column("start_time", timestamp_type)
+                .with_column("end_time", timestamp_type)
+                .with_column("views", list_type_impl::get_instance(bytes_type, false))
+                .with_column("progress", bytes_type)
+                .set_comment("Restores of tables, one row for each restored table")
+                .with_hash_version()
+                .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::continuous_backup_periods() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, CONTINUOUS_BACKUP_PERIODS);
+        return schema_builder(this_smp_shard_count(), NAME, CONTINUOUS_BACKUP_PERIODS, std::make_optional(id))
+                .with_column("keyspace_name", utf8_type, column_kind::partition_key)
+                .with_column("table_name", utf8_type, column_kind::clustering_key)
+                .with_column("start_writetime", long_type, column_kind::clustering_key)
+                .with_column("end_writetime", long_type)
+                .with_column("table_id", uuid_type)
+                .with_column("location", utf8_type)
+                .with_column("starts_empty", boolean_type)
+                .with_column("first_base_writetime", long_type)
+                .with_column("last_base_writetime", long_type)
+                .with_column("loading", boolean_type)
+                .with_column("older_writes_until", long_type)
+                .with_column("drop_writetime", long_type)
+                .with_column("real_start_writetime", long_type)
+                .with_column("last_change_writetime", long_type)
+                .set_comment("When each table had continuous backup")
+                .with_hash_version()
+                .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::continuous_backup_schemas() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, CONTINUOUS_BACKUP_SCHEMAS);
+        return schema_builder(this_smp_shard_count(), NAME, CONTINUOUS_BACKUP_SCHEMAS, std::make_optional(id))
+                .with_column("keyspace_name", utf8_type, column_kind::partition_key)
+                .with_column("table_name", utf8_type, column_kind::clustering_key)
+                .with_column("end_writetime", long_type, column_kind::clustering_key)
+                .with_column("table_id", uuid_type)
+                .with_column("table_schema", bytes_type)
+                .with_column("views", list_type_impl::get_instance(bytes_type, false))
+                .with_column("types", map_type_impl::get_instance(utf8_type,
+                        list_type_impl::get_instance(tuple_type_impl::get_instance({utf8_type, utf8_type}), false), false))
+                .with_column("replication", map_type_impl::get_instance(utf8_type, utf8_type, false))
+                .set_comment("The previous schemas of the tables with continuous backup")
+                .with_hash_version()
+                .build();
+    }();
+    return schema;
+}
+
 future<system_keyspace::local_info> system_keyspace::load_local_info() {
     auto msg = co_await execute_cql(format("SELECT host_id, cluster_name, data_center, rack FROM system.{} WHERE key=?", LOCAL), sstring(LOCAL));
 
@@ -2359,7 +2434,8 @@ std::vector<schema_ptr> system_keyspace::all_tables(const db::config& cfg) {
                     cdc_local(),
                     raft(), raft_snapshots(), raft_snapshot_config(), group0_history(), discovery(),
                     topology(), cdc_generations_v3(), topology_requests(), service_levels_v2(), view_build_status_v2(),
-                    dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history()
+                    dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history(),
+                    table_restores(), continuous_backup_periods(), continuous_backup_schemas()
     });
 
     r.insert(r.end(), {tablets()});
@@ -2796,6 +2872,17 @@ future<system_keyspace::view_build_status_map> system_keyspace::get_view_build_s
         co_return stop_iteration::no;
     });
     co_return map;
+}
+
+future<std::map<locator::host_id, view::build_status>> system_keyspace::get_view_build_status(system_keyspace_view_name view_name) {
+    static const sstring query = format("SELECT host_id, status FROM {}.{} WHERE keyspace_name = ? AND view_name = ?", NAME, VIEW_BUILD_STATUS_V2);
+
+    std::map<locator::host_id, view::build_status> statuses;
+    const auto rows = co_await _qp.execute_internal(query, {view_name.first, view_name.second}, cql3::query_processor::cache_internal::yes);
+    for (const auto& row : *rows) {
+        statuses.emplace(locator::host_id(row.get_as<utils::UUID>("host_id")), view::build_status_from_string(row.get_as<sstring>("status")));
+    }
+    co_return statuses;
 }
 
 future<mutation> system_keyspace::make_view_build_status_mutation(api::timestamp_type ts, system_keyspace_view_name view_name, locator::host_id host_id, view::build_status status) {

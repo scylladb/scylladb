@@ -41,6 +41,7 @@ set(idl_headers
   query.idl.hh
   idl_test.idl.hh
   commitlog.idl.hh
+  pitr_archive.idl.hh
   tracing.idl.hh
   consistency_level.idl.hh
   cache_temperature.idl.hh
@@ -53,6 +54,8 @@ set(idl_headers
   group0.idl.hh
   hinted_handoff.idl.hh
   snapshot_backup.idl.hh
+  pitr_replay.idl.hh
+  pitr_saved_progress.idl.hh
   sstable_dicts.idl.hh
   sstables.idl.hh
   sstables_loader.idl.hh

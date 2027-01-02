@@ -82,6 +82,7 @@
 #include "db/batchlog_manager.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/hints/manager.hh"
+#include "db/pitr/archiver.hh"
 #include "utils/exceptions.hh"
 #include "message/messaging_service.hh"
 #include "supervisor.hh"
@@ -182,6 +183,10 @@ void check_raft_rpc_scheduling_group(const replica::database& db, const gms::fea
 } // namespace
 
 static constexpr std::chrono::seconds wait_for_live_nodes_timeout{30};
+
+netw::messaging_service& storage_service::messaging() noexcept {
+    return _messaging.local();
+}
 
 storage_service::storage_service(abort_source& abort_source,
     sharded<replica::database>& db, gms::gossiper& gossiper,
@@ -2901,7 +2906,7 @@ future<> storage_service::drain_hints_before_leaving() {
     slogger.info("DECOMMISSIONING: draining hints finished");
 }
 
-future<> storage_service::decommission(sharded<db::snapshot_ctl>& snapshot_ctl) {
+future<> storage_service::decommission(sharded<db::snapshot_ctl>& snapshot_ctl, sharded<db::pitr::archiver>& archiver) {
     return run_with_api_lock(sstring("decommission"), [&] (storage_service& ss) {
         return seastar::async([&] {
             if (ss._operation_mode != mode::NORMAL) {
@@ -2932,6 +2937,9 @@ future<> storage_service::decommission(sharded<db::snapshot_ctl>& snapshot_ctl) 
                 return bm.drain();
             }).get();
             slogger.info("DECOMMISSIONING: stop batchlog_manager done");
+
+            // This node gets no more writes, so this archives all of them.
+            archiver.local().archive_before_leaving().get();
 
             // StageManager.shutdownNow();
             ss._sys_ks.local().set_bootstrap_state(db::system_keyspace::bootstrap_state::DECOMMISSIONED).get();
@@ -5970,6 +5978,17 @@ replica::tablet_mutation_builder storage_service::tablet_mutation_builder_for_ba
     return replica::tablet_mutation_builder(ts, base_table);
 }
 
+// Whether any tablet carries this repair request.
+static bool has_repair_request(const locator::tablet_map& tmap, locator::tablet_task_id id) {
+    auto is_ours = [&] (const std::unique_ptr<locator::tablet_task_info>& info) {
+        return info && info->tablet_task_id == id;
+    };
+    return std::ranges::any_of(tmap.tablet_ids(), [&] (locator::tablet_id tid) {
+        auto& tinfo = tmap.get_tablet_info(tid);
+        return is_ours(tinfo.repair_task_info) || is_ours(tinfo.pending_repair_request);
+    });
+}
+
 // Repair the tablets contain the tokens and wait for the repair to finish
 // This is used to run a manual repair requested by user from the restful API.
 future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_request(table_id table, std::variant<utils::chunked_vector<dht::token>, all_tokens_tag> tokens_variant,
@@ -6105,14 +6124,7 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
     // scanned because a split copies the request to both new tablets, and a
     // requested token covers only one of them.
     co_await _topology_state_machine.event.wait([&] {
-        auto& tmap = get_token_metadata().tablets().get_tablet_map(table);
-        auto is_ours = [&] (const std::unique_ptr<locator::tablet_task_info>& info) {
-            return info && info->tablet_task_id == repair_task_info.tablet_task_id;
-        };
-        return std::ranges::none_of(tmap.tablet_ids(), [&] (locator::tablet_id tid) {
-            auto& tinfo = tmap.get_tablet_info(tid);
-            return is_ours(tinfo.repair_task_info) || is_ours(tinfo.pending_repair_request);
-        });
+        return !has_repair_request(get_token_metadata().tablets().get_tablet_map(table), repair_task_info.tablet_task_id);
     });
 
     auto duration = std::chrono::duration<float>(std::chrono::steady_clock::now() - start);
@@ -6122,6 +6134,25 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
     co_return res;
 }
 
+
+future<storage_service::tablet_repair_state> storage_service::wait_for_tablet_repair(table_id table, locator::tablet_task_id id, std::chrono::milliseconds timeout) {
+    auto holder = _async_gate.hold();
+    if (this_shard_id() != 0) {
+        on_internal_error(slogger, "wait_for_tablet_repair() must run on shard 0");
+    }
+    try {
+        co_await _topology_state_machine.event.when(timeout, [&] {
+            const auto& tablets = get_token_metadata().tablets();
+            return !tablets.has_tablet_map(table) || !has_repair_request(tablets.get_tablet_map(table), id);
+        });
+    } catch (const condition_variable_timed_out&) {
+        co_return tablet_repair_state::running;
+    }
+    // The command that removes the request from a tablet also records that the
+    // tablet was repaired, unless the request was deleted.
+    const auto progress = co_await _repair.local().get_tablet_repair_task_progress(tasks::task_id(id.uuid()));
+    co_return progress && progress->requested && progress->finished == progress->requested ? tablet_repair_state::done : tablet_repair_state::deleted;
+}
 
 // Delete a tablet repair request by the given tablet_task_id
 future<> storage_service::del_repair_tablet_request(table_id table, locator::tablet_task_id tablet_task_id) {
@@ -7553,6 +7584,11 @@ void storage_service::init_messaging_service() {
                 }
                 if (ss._feature_service.client_routes) {
                     additional_tables.push_back(db::system_keyspace::client_routes()->id());
+                }
+                if (ss._feature_service.point_in_time_recovery) {
+                    additional_tables.push_back(db::system_keyspace::table_restores()->id());
+                    additional_tables.push_back(db::system_keyspace::continuous_backup_periods()->id());
+                    additional_tables.push_back(db::system_keyspace::continuous_backup_schemas()->id());
                 }
             }
 

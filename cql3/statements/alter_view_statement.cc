@@ -20,6 +20,7 @@
 #include "data_dictionary/data_dictionary.hh"
 #include "cql3/query_processor.hh"
 #include "db/config.hh"
+#include "db/pitr/backup_period.hh"
 
 namespace cql3 {
 
@@ -94,7 +95,10 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chun
             warnings.emplace_back(std::move(*warning));
         }
     }
-    auto m = co_await service::prepare_view_update_announcement(qp.proxy(), prepare_view(qp.db()), ts);
+    const auto view = prepare_view(qp.db());
+    auto m = co_await service::prepare_view_update_announcement(qp.proxy(), view, ts);
+    // For restoring the base table with the views that it has now.
+    co_await db::pitr::record_schema_change(qp, *qp.db().find_schema(view->view_info()->base_id()), m, ts);
 
     using namespace cql_transport;
     auto ret = ::make_shared<event::schema_change>(

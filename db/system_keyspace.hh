@@ -219,6 +219,10 @@ public:
     static constexpr auto DICTS = "dicts";
     static constexpr auto VIEW_BUILDING_TASKS = "view_building_tasks";
     static constexpr auto CLIENT_ROUTES = "client_routes";
+    static constexpr auto TABLE_RESTORES = "table_restores";
+    static constexpr auto CONTINUOUS_BACKUP_PERIODS = "continuous_backup_periods";
+    static constexpr auto CONTINUOUS_BACKUP_SCHEMAS = "continuous_backup_schemas";
+    static constexpr auto RESTORABLE_TABLES = "restorable_tables";
     static constexpr auto VERSIONS = "versions";
     static constexpr auto ONE_ROW = "one_row";
     static constexpr auto BATCHES = "batches";
@@ -276,6 +280,9 @@ public:
     static schema_ptr dicts();
     static schema_ptr view_building_tasks();
     static schema_ptr client_routes();
+    static schema_ptr table_restores();
+    static schema_ptr continuous_backup_periods();
+    static schema_ptr continuous_backup_schemas();
     static schema_ptr views_builds_in_progress();
     static schema_ptr scylla_views_builds_in_progress();
 
@@ -596,6 +603,7 @@ public:
     // system.view_build_status_v2
     using view_build_status_map = std::map<system_keyspace_view_name, std::map<locator::host_id, view::build_status>>;
     future<view_build_status_map> get_view_build_status_map();
+    future<std::map<locator::host_id, view::build_status>> get_view_build_status(system_keyspace_view_name view_name);
     future<mutation> make_view_build_status_mutation(api::timestamp_type ts, system_keyspace_view_name view_name, locator::host_id host_id, view::build_status status);
     future<mutation> make_view_build_status_update_mutation(api::timestamp_type ts, system_keyspace_view_name view_name, locator::host_id host_id, view::build_status status);
     future<mutation> make_remove_view_build_status_mutation(api::timestamp_type ts, system_keyspace_view_name view_name);

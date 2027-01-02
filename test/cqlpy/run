@@ -64,9 +64,25 @@ if vector_store:
     run_with_vector_store.orig_cmd = cmd
     cmd = run_with_vector_store
 
+# If the "--mock-s3" option is given, also start an S3 server for Scylla and the
+# tests (see run.run_s3_server()). It needs podman or docker. Without this option,
+# the tests that need an S3 server are skipped.
+mock_s3 = '--mock-s3' in sys.argv
+if mock_s3:
+    sys.argv.remove('--mock-s3')
+
 if "-h" in sys.argv or "--help" in sys.argv:
     run.run_pytest(sys.path[0], sys.argv)
     exit(0)
+
+if mock_s3:
+    s3_endpoint = run.run_s3_server()
+    def run_with_s3(pid, dir):
+        (c, e) = run_with_s3.orig_cmd(pid, dir)
+        c += run.s3_scylla_options(s3_endpoint, globals().get('release'))
+        return (c, e)
+    run_with_s3.orig_cmd = cmd
+    cmd = run_with_s3
 
 pid = run.run_with_temporary_dir(cmd)
 ip = run.pid_to_ip(pid)
@@ -77,7 +93,7 @@ run.wait_for_services(pid, [
     lambda: run.check_rest_api(ip),
     lambda: check_cql(ip)
 ])
-success = run.run_pytest(sys.path[0], ['--no-s3']+['--host=' + ip] + sys.argv[1:])
+success = run.run_pytest(sys.path[0], ['--host=' + ip] + sys.argv[1:])
 
 run.summary = 'Scylla tests pass' if success else 'Scylla tests failure'
 

@@ -19,6 +19,9 @@ from test.pylib.util import wait_for
 
 logger = logging.getLogger(__name__)
 
+# test.py configures its S3 server by default. These tests need nodes without it.
+NO_ENDPOINTS = {'object_storage_endpoints': []}
+
 
 async def wait_for_endpoints(manager: ScyllaClusterManager, expected: dict) -> None:
     """Wait until each server reports exactly the expected endpoint names with the expected uri."""
@@ -44,7 +47,7 @@ async def test_keyspace_on_endpoint_from_cluster_config(manager: ScyllaClusterMa
     '''A keyspace is created on an endpoint that only cluster config defines, and its sstables
     are readable after a restart, when the node has to know the endpoint before it loads them.'''
     manager.initial_cluster_config = without_conf_initial_cluster_config()
-    server = await manager.server_add(config={'enable_user_defined_functions': False})
+    server = await manager.server_add(config={'enable_user_defined_functions': False, **NO_ENDPOINTS})
     cql = manager.get_cql()
     await wait_for_endpoints(manager, {server: {}})
 
@@ -127,7 +130,7 @@ async def test_cluster_endpoints_replace_the_node_list(manager: ScyllaClusterMan
         return {'name': name, 'type': 'gs', 'uri': uri, 'credentials_file': 'none'}
 
     with_list = await manager.server_add(config={'object_storage_endpoints': [endpoint('local', 'http://127.0.0.1:1')]})
-    without = await manager.server_add()
+    without = await manager.server_add(config=NO_ENDPOINTS)
     cql, _ = await manager.get_ready_cql([with_list, without])
     await wait_for_endpoints(manager, {with_list: {'local': 'http://127.0.0.1:1'}, without: {}})
 
@@ -147,7 +150,7 @@ async def test_endpoint_change_checked_against_committed_list(manager: ScyllaClu
     def endpoint(name, uri):
         return {'name': name, 'type': 'gs', 'uri': uri, 'credentials_file': 'none'}
 
-    server = await manager.server_add()
+    server = await manager.server_add(config=NO_ENDPOINTS)
     cql, _ = await manager.get_ready_cql([server])
     await wait_for_endpoints(manager, {server: {}})
 

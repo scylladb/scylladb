@@ -21,6 +21,10 @@
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
+#include "db/pitr/backup_period.hh"
+#include "db/pitr/local_keys.hh"
+#include "db/pitr/pitr.hh"
+#include "data_dictionary/keyspace_metadata.hh"
 
 #include "auth/resource.hh"
 #include "auth/service.hh"
@@ -61,7 +65,10 @@ create_table_statement::create_table_statement(cf_name name,
 }
 
 future<> create_table_statement::check_access(query_processor& qp, const service::client_state& state) const {
-    return state.has_keyspace_access(keyspace(), auth::permission::CREATE);
+    co_await state.has_keyspace_access(keyspace(), auth::permission::CREATE);
+    if (_properties) {
+        co_await db::pitr::check_permission(state, *_properties);
+    }
 }
 
 // Column definitions
@@ -96,8 +103,9 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
         warnings.emplace_back(std::move(*warning));
     }
 
+    auto new_schema = get_cf_meta_data(qp.db());
     try {
-        m = co_await service::prepare_new_column_family_announcement(qp.proxy(), get_cf_meta_data(qp.db()), ts);
+        m = co_await service::prepare_new_column_family_announcement(qp.proxy(), new_schema, ts);
     } catch (const exceptions::already_exists_exception& e) {
         if (!_if_not_exists) {
             co_return coroutine::exception(std::current_exception());
@@ -113,9 +121,17 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
     //
     // A removal (value == nullopt) is meaningless on CREATE - the table is new, so there is
     // nothing stored to remove - hence only assignments are recorded.
+    std::optional<bool> continuous_backup_enabled;
     if (created && _properties && _properties->has_table_config_properties(qp.db().features())) {
         auto configs = _properties->get_config_updates(qp.db().features());
         std::erase_if(configs, [] (const auto& update) { return !update.second.has_value(); });
+        if (auto warning = co_await db::pitr::long_retention_warning(qp, configs)) {
+            warnings.push_back(std::move(*warning));
+        }
+        continuous_backup_enabled = db::pitr::new_enabled_value(configs);
+        if (continuous_backup_enabled == true) {
+            co_await db::pitr::check_allowed_on(qp, *db.find_keyspace(keyspace()).metadata(), *new_schema);
+        }
         if (!configs.empty()) {
             m.push_back(db::schema_tables::make_scylla_table_configs_mutation(keyspace(), column_family(), configs, ts));
         }
@@ -126,6 +142,16 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
         warnings.emplace_back(format("Table {}.{} already exists; cluster-config properties in the "
                 "CREATE TABLE statement were not applied. Use ALTER TABLE to change them.",
                 keyspace(), column_family()));
+    }
+    if (created) {
+        // With an explicit ID, the backup may have the data of a table that had
+        // the same ID and was dropped.
+        co_await db::pitr::record_create_table(qp, *db.find_keyspace(keyspace()).metadata(), *new_schema, continuous_backup_enabled,
+                _id ? db::pitr::new_table_data::reused_id : db::pitr::new_table_data::only_writes, m, ts);
+        if (auto warning = co_await db::pitr::local_keys_warning(qp, *db.find_keyspace(keyspace()).metadata(), nullptr, *new_schema,
+                continuous_backup_enabled)) {
+            warnings.push_back(std::move(*warning));
+        }
     }
 
     // If an IF NOT EXISTS clause was used and resource was already created
@@ -234,6 +260,16 @@ future<> create_table_statement::grant_permissions_to_creator(const service::cli
     }
 }
 
+void validate_new_table_name(const sstring& cf_name) {
+    boost::regex name_regex("\\w+");
+    if (!boost::regex_match(std::string(cf_name), name_regex)) {
+        throw exceptions::invalid_request_exception(format("\"{}\" is not a valid table name (must be alphanumeric character only: [0-9A-Za-z]+)", cf_name.c_str()));
+    }
+    if (cf_name.size() > size_t(schema::NAME_LENGTH)) {
+        throw exceptions::invalid_request_exception(format("Table names shouldn't be more than {:d} characters long (got \"{}\")", schema::NAME_LENGTH, cf_name.c_str()));
+    }
+}
+
 create_table_statement::raw_statement::raw_statement(cf_name name, bool if_not_exists)
     : cf_statement{std::move(name)}
     , _if_not_exists{if_not_exists}
@@ -242,13 +278,7 @@ create_table_statement::raw_statement::raw_statement(cf_name name, bool if_not_e
 std::unique_ptr<prepared_statement> create_table_statement::raw_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {
     // Column family name
     const sstring& cf_name = _cf_name->get_column_family();
-    boost::regex name_regex("\\w+");
-    if (!boost::regex_match(std::string(cf_name), name_regex)) {
-        throw exceptions::invalid_request_exception(format("\"{}\" is not a valid table name (must be alphanumeric character only: [0-9A-Za-z]+)", cf_name.c_str()));
-    }
-    if (cf_name.size() > size_t(schema::NAME_LENGTH)) {
-        throw exceptions::invalid_request_exception(format("Table names shouldn't be more than {:d} characters long (got \"{}\")", schema::NAME_LENGTH, cf_name.c_str()));
-    }
+    validate_new_table_name(cf_name);
 
     // Check for duplicate column names
     auto i = std::ranges::adjacent_find(_defined_names, [] (auto&& e1, auto&& e2) {

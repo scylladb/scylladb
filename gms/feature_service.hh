@@ -23,6 +23,7 @@
 namespace db {
 class system_keyspace;
 }
+namespace db::cluster_config_registry { struct option; }
 namespace service { class storage_service; }
 
 namespace gms {
@@ -220,19 +221,25 @@ public:
     // Nodes report the unrepaired size of each tablet replica in their load stats, and the
     // load balancer may trigger auto repair on it.
     gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
+    // Point-in-time recovery: gates its cluster config options (continuous_backup_*),
+    // which name this feature in option::feature, and the Alternator operations that set them.
+    gms::feature point_in_time_recovery { *this, "POINT_IN_TIME_RECOVERY"sv };
 
     // Features created at run time rather than declared above: one per cluster config
-    // option, from the registry at construction, plus any a test adds. Node-based, so a
-    // listener's reference stays valid when another entry is added.
+    // option without option::feature, from the registry at construction, plus any a
+    // test adds. Node-based, so a listener's reference stays valid when another entry
+    // is added.
     std::map<sstring, feature> _dynamic_features;
     // The feature of each cluster config option, by option name. The name is a view of
     // the registry entry's, which has static storage.
     std::unordered_map<std::string_view, std::reference_wrapper<feature>> _cluster_config_option_features;
 public:
-    // Creates the feature of the cluster config option called `option_name` (a view with
-    // static storage) and returns it, or returns the one created earlier. Called at
-    // construction for every registered option, and by the test hook that injects one.
-    feature& add_cluster_config_option_feature(std::string_view option_name);
+    // Creates the feature of the cluster config option `opt` (whose name is a view with
+    // static storage) and returns it, or returns the one created earlier. For an option
+    // with option::feature, that is the already registered feature of that name instead.
+    // Called at construction for every registered option, and by the test hook that
+    // injects one.
+    feature& add_cluster_config_option_feature(const db::cluster_config_registry::option& opt);
     // The feature of the cluster config option called `option_name`, or nullptr when no
     // such option was added.
     const feature* cluster_config_option_feature(std::string_view option_name) const;

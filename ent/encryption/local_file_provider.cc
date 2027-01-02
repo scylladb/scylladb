@@ -54,6 +54,7 @@ public:
             return make_ready_future<std::tuple<key_ptr, opt_bytes>>(std::tuple(k, std::nullopt));
         });
     }
+    future<key_ptr> existing_key(const key_info& info, opt_bytes) override;
     future<> validate() const override {
         auto f = make_ready_future<>();
         if (!_must_exist) {
@@ -171,6 +172,34 @@ local_file_provider::load_or_create_local(const key_info& info) {
         // create it.
         return write_key_file(info);
     });
+}
+
+future<key_ptr> local_file_provider::existing_key(const key_info& info, opt_bytes) {
+    if (!_keys.contains(info)) {
+        // As in load_or_create(), only shard 0 reads the file.
+        const bool exists = co_await smp::submit_to(0, [this, info] () -> future<bool> {
+            auto kp = static_pointer_cast<local_file_provider>(local_file_provider_factory::find(_ctxt, _path));
+            // The path may come from someone who isn't trusted, so don't read
+            // something that isn't a key file. Each key is one short line.
+            constexpr uint64_t max_key_file_size = 16 * 1024;
+            if (!kp->_keys.contains(info) && co_await file_exists(_path)) {
+                const auto st = co_await file_stat(_path);
+                if (st.type != directory_entry_type::regular || st.size > max_key_file_size) {
+                    throw configuration_error(fmt::format("'{}' is not a key file", _path));
+                }
+            }
+            if (!kp->_keys.contains(info)) {
+                // The key may have been added to the file since it was read.
+                kp->_read_file = false;
+                co_await kp->read_key_file();
+            }
+            co_return kp->_keys.contains(info);
+        });
+        if (!exists) {
+            throw configuration_error(fmt::format("The key file '{}' doesn't exist, or doesn't have a key for {}", _path, info));
+        }
+    }
+    co_return std::get<key_ptr>(co_await key(info));
 }
 
 future<> local_file_provider::read_key_file() {

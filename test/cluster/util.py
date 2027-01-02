@@ -28,7 +28,7 @@ from test.pylib.driver_utils import parse_initial_cluster_config
 from test.pylib.internal_types import ServerInfo, HostID
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError, get_host_api_address, read_barrier, wait_for_apply_committed
-from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, get_available_host, unique_name
+from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_first_completed, get_available_host, unique_name
 from typing import Optional, List, Union
 
 logger = logging.getLogger(__name__)
@@ -581,6 +581,34 @@ async def ensure_group0_leader_on(manager: ScyllaClusterManager, server: ServerI
     Assumes that servers are not added concurrently.
     """
     await ensure_raft_group_leader_on(manager, server, None, timeout_seconds)
+
+async def mark_logs(manager: ScyllaClusterManager, servers: list[ServerInfo]) -> list[int]:
+    """The current position in the log of each server, for wait_for_any_log()"""
+    return [await (await manager.server_open_log(s.server_id)).mark() for s in servers]
+
+
+async def wait_for_any_log(manager: ScyllaClusterManager, servers: list[ServerInfo], pattern: str, marks: list[int] | None = None,
+                           timeout: float = 60) -> tuple[ServerInfo, re.Match[str]]:
+    """
+    Wait until the pattern appears in the log of one of the servers, and return this server and the match.
+    Use it for what the group0 leader does: the leader can change at any time, also if a test chose it before.
+    """
+    async def wait(server: ServerInfo, mark: int | None) -> tuple[ServerInfo, re.Match[str]]:
+        log = await manager.server_open_log(server.server_id)
+        _, matches = await log.wait_for(pattern, from_mark=mark, timeout=timeout)
+        return server, matches[0][1]
+    return await wait_for_first_completed([wait(s, m) for s, m in zip(servers, marks or [None] * len(servers), strict=True)])
+
+
+async def move_group0_leader(manager: ScyllaClusterManager, servers: list[ServerInfo]) -> ServerInfo:
+    """
+    Move the group0 leader from the server that has it now to another one of these servers, and return the new leader.
+    """
+    old = await get_coordinator_host(manager)
+    new = next(s for s in servers if s != old)
+    await ensure_group0_leader_on(manager, new)
+    return new
+
 
 async def ensure_raft_group_leader_on(manager: ScyllaClusterManager, server: ServerInfo, group_id: Optional[str], timeout_seconds = 60):
     """

@@ -48,6 +48,10 @@ This section describes the statements used to create, modify, and remove keyspac
 
 .. _TRUNCATE:
 
+:ref:`RESTORE TABLE <restore-table-statement>`
+
+.. _RESTORE TABLE:
+
 .. _data-definition:
 
 Common Definitions
@@ -1011,6 +1015,14 @@ A table supports the following options:
      - simple
      - inherited
      - Floor below which ``auto_repair_threshold_size_fraction`` is not consulted for a tablet of the table, so that a nearly empty tablet is not repaired over and over for a handful of bytes. Accepts ``0`` or more. When not set for the table, the keyspace or cluster value applies. Set to ``NULL`` to remove the table setting. See :doc:`configuring a cluster with CQL </cql/cluster-config>`.
+   * - ``continuous_backup_enabled``
+     - simple
+     - inherited
+     - Back up the table continuously, so that it can be restored to any point in time within ``continuous_backup_retention_seconds``. Setting ``true`` is rejected for a table that can't have it (see the option in :doc:`configuring a cluster with CQL </cql/cluster-config>`) and while ``continuous_backup_location`` is unset. When not set for the table, the keyspace or cluster value applies. Set to ``NULL`` to remove the table setting.
+   * - ``continuous_backup_retention_seconds``
+     - simple
+     - inherited
+     - How far back, in seconds, the table can be restored when ``continuous_backup_enabled`` is set. It can only be shorter than the cluster's. When not set for the table, the keyspace or cluster value applies. Set to ``NULL`` to remove the table setting. See :doc:`configuring a cluster with CQL </cql/cluster-config>`.
    * - ``compaction``
      - map
      - see below
@@ -1484,6 +1496,193 @@ In a prepared statement, the timeout can be given as a bind marker::
   TRUNCATE TABLE users USING TIMEOUT ?;
 
 .. caution:: Do not run any operation on a table that is being truncated. Truncate operation is an administrative operation, and running any other operation on the same table in parallel may cause the truncating table's data to end up in an undefined state.
+
+.. _restore-table-statement:
+
+RESTORE TABLE
+^^^^^^^^^^^^^
+
+A table that is backed up continuously can be restored to its state at an earlier time, as a new table:
+
+.. code-block::
+
+   restore_table_statement: RESTORE TABLE `table_name` FROM TABLE `table_name`
+                          : [ USING TIMESTAMP `integer` ] [ WITH `options` ]
+
+For example::
+
+  RESTORE TABLE ks.new FROM TABLE ks.old WITH restore_timestamp = '2026-12-27T10:00:00Z';
+  RESTORE TABLE ks.new FROM TABLE ks.old USING TIMESTAMP 1798365600000000;
+  RESTORE TABLE ks.new FROM TABLE ks.old;
+
+This creates the table ``ks.new``, with what ``ks.old`` had at the given time. ``ks.old`` doesn't change. The time is given
+in one of two ways:
+
+* ``restore_timestamp`` is a date and a time, with up to 3 digits after the second. Always write the time zone, such as ``Z``
+  (UTC) or ``+0200``: without it, the time zone of the node that receives the statement is used.
+* ``USING TIMESTAMP`` is a write timestamp, in **microseconds** since 1970, like the one that ``writetime()`` returns.
+
+.. caution:: ``restore_timestamp`` doesn't accept a number. A number of microseconds can be used only in ``USING TIMESTAMP``.
+
+Without a time, the new table has everything that was written before the statement. A time in the future is refused, but up to 10
+seconds ahead it means the present, because the clock of the client may not be exact.
+
+``RESTORE TABLE`` is based on the `statement of Amazon Keyspaces
+<https://docs.aws.amazon.com/keyspaces/latest/devguide/cql.ddl.table.html>`_, and isn't available in Apache Cassandra.
+``USING TIMESTAMP`` and the options ``views``, ``indexes`` and ``types`` are extensions of ScyllaDB. Of the options of Keyspaces,
+only ``restore_timestamp`` is supported.
+
+**Waiting for the restore.** The statement returns after it created the table, and the data is restored in the background.
+Until it is complete, the table can't be read, written or changed. To know when it is ready, read its row in
+``system.table_restores``::
+
+  SELECT status, error, warnings FROM system.table_restores WHERE keyspace_name = 'ks' AND table_name = 'new';
+
+The ``status`` is one of these:
+
+* ``RESTORING``: the restore is still running. If ``error`` is not null, the restore is stuck now, and this is the reason and since
+  when. The restore continues by itself after the problem is solved, and then ``error`` is null again. It may be waiting for
+  a node that is down, if without this node the new table does not have a quorum of its replicas, or if this node may have writes
+  from before the given time that it did not back up yet. It also waits for all the replicas if ``tombstone_gc`` of the table is
+  ``timeout`` or ``immediate``. If the node will not come back, :doc:`remove it
+  </operating-scylla/nodetool-commands/removenode>` from the cluster.
+* ``DONE``: the table is ready. If a node was down when the restore ended, its replica of the table may lack data, as after any write
+  while a node is down. :doc:`Repair </operating-scylla/procedures/maintenance/repair>` the table when the node is back.
+* ``ABORTED``: the restore was aborted.
+
+The column ``warnings`` is null unless something may be wrong with the restored data. When there is only a doubt, for example
+because a part of the backup is damaged, was written by a newer version of ScyllaDB in a format that this version does not know, or
+is encrypted with a key that was lost, or because some write has a timestamp in the future, the restore isn't refused, but this
+column says what the problem is. There is also a warning if the last snapshot of the table is damaged, although in this case the
+restore uses an earlier one, and restores the same data. If there is no earlier one, or if a key was lost, the restore first waits
+for 10 minutes, and ``error`` says why, so that you can bring back the missing file or key. Then it continues without this data. The
+statement also returns a warning if this is already known when it starts. Unlike ``error``, which is cleared when a stuck restore
+continues, warnings are never removed, so check this column also when the ``status`` is ``DONE``.
+
+A temporary problem that lasts more than 10 minutes, for example disks that are full, can look like a damaged snapshot. Then the
+restore also uses an earlier snapshot. If there is one, it restores the same data, but may take much longer. If you know that there was
+such a problem and that it is solved, drop the new table and restore it again.
+
+The column ``restore_writetime`` is the time that the table is restored to, as a write timestamp in microseconds. The row is
+deleted 7 days after the restore ended. To abort a restore, drop the new table with ``DROP TABLE``.
+
+If ``ks.new`` already exists, also if it is still being restored, the statement returns an error and changes nothing. So it is
+safe to send it again if you don't know whether it succeeded.
+
+**Which times can be used.** The table must have had the option ``continuous_backup_enabled`` at the given time (see
+:doc:`configuring a cluster with CQL </cql/cluster-config>`). Backups are kept for at least
+``continuous_backup_retention_seconds``. If the table had this option since it was created, it can be restored to any time since
+then. If the option was set later, the table can be restored to any time since its first snapshot was backed up after that,
+usually a few seconds later.
+
+If the option was then disabled, the table can still be restored to a time before that. Without a time, it is restored to its
+state just before the option was disabled, and the statement returns a warning. The same rules apply if the option is enabled
+again. Enabling it again doesn't add the writes that were made in the meantime: the table can't be restored to a time when the
+option was disabled.
+
+In this version, there are these exceptions:
+
+* A backup can be restored only in the cluster that made it. If the whole cluster is destroyed, the backup can't be restored.
+* If SSTables were loaded into the table (for example with ``nodetool refresh``), it can't be restored to a time after that and
+  before its next snapshot, which is usually backed up a few seconds later.
+
+**Dropped tables.** A table that had ``continuous_backup_enabled`` can be restored also after it was dropped, also under its old
+name, until ``continuous_backup_retention_seconds`` passed since it was dropped, or since this option was disabled::
+
+  RESTORE TABLE ks.t FROM TABLE ks.t;
+
+Without a time, it is restored to its state just before it was dropped. If several tables had this name, one after the other, the
+given time decides which of them is restored. If the keyspace was dropped too, create it again first.
+To see which tables can be restored, and to which times, use::
+
+  SELECT * FROM system.restorable_tables WHERE keyspace_name = 'ks';
+
+It has a row for each range of times that a table can be restored to. A table has several ranges if, for example, its continuous
+backup was disabled for a while: it can be restored to times before that and after that, but not to the times between them.
+
+The restore finds the writes that were made until the given time by their timestamps. So the clocks of the nodes and of the
+clients must be synchronized, and if you write with ``USING TIMESTAMP``, the timestamps must be the real times of the writes. Don't
+use continuous backup for a table whose timestamps have another meaning, such as version numbers. A single write is always
+restored entirely or not at all, but writes to different partitions within less than the difference between the clocks can be
+restored as if they were made in another order.
+
+**The last writes.** A table can be restored to the present, although the nodes back up their new writes only every
+``continuous_backup_sealing_seconds``, because the restore first asks all the nodes to back up their last writes. If a node is
+down, and it went down before it backed up all its writes until the given time, the restore waits until it is up again. If the
+node is lost and was removed from the cluster, its last writes are missing from the restored table, unless another replica
+received them, and there is a warning in ``system.table_restores``. So the last writes are usually lost only if all the replicas of the same data are lost.
+These are usually the writes of the last ``continuous_backup_sealing_seconds``, and more if the object storage was unreachable.
+
+**What isn't restored:**
+
+* CDC, which is disabled in the new table. Enable it after the restore.
+* Table-scope settings that are described in :doc:`configuring a cluster with CQL </cql/cluster-config>`, including
+  ``continuous_backup_enabled``. Set them again if you need them. Unlike in Amazon Keyspaces, the new table isn't backed up
+  unless you enable this, or it is enabled for the keyspace or the cluster.
+* Data that expired since the given time. Expiration times don't change in the restore, so a value that was written with a TTL
+  can't be read after its original expiration time, and in a table with :ref:`per-row TTL <cql-per-row-ttl>` the
+  expired rows are deleted after the restore ends.
+
+The new table has the columns and options that the source table had at the given time, also if they were changed later. It can be
+in another keyspace, also with a different replication. The user-defined types that the table used are created there, unless
+the keyspace already has them. If it has a different type with the same name, the statement returns an error, unless you choose
+another name for the restored type, as explained below.
+
+**Indexes and materialized views.** The new table also has the secondary indexes and materialized views that the source table had
+at the given time. They are built after the data was restored, and the restore ends when they are ready:
+
+* An index with a default name, such as ``old_v_idx``, gets the default name for the new table, ``new_v_idx``. An index with any
+  other name keeps it, unless another index in this keyspace has this name. Then a number is added to it, and there is a warning.
+* A materialized view keeps its name. If the keyspace already has a view or a table with this name, the statement returns an error.
+  So to restore a table that still has materialized views into the same keyspace, choose other names for the new views, as explained
+  below.
+
+If the source table had indexes or materialized views, the keyspace of the new table must be able to have them. In particular, it
+must be :term:`RF-rack-valid <RF-rack-valid keyspace>`. Otherwise, the statement returns an error, and you can restore the table
+into another keyspace, or without its indexes and materialized views.
+
+**Choosing names, or what not to restore.** The options ``views`` and ``indexes`` can give the restored materialized views and
+indexes other names, or not restore them::
+
+  RESTORE TABLE ks.new FROM TABLE ks.old WITH views = {'by_name': 'new_by_name', 'by_age': null};
+  RESTORE TABLE ks.new FROM TABLE ks.old WITH views = {'*': 'new_*'} AND indexes = null;
+
+* Each key in the map is the name of a view or an index of the source table, in the exact letter case. The value is its new name,
+  or ``null`` to not restore it. The key ``'*'`` is for all those that are not in the map.
+* A new name can have only letters, digits and underscores, up to 192 of them. It can't be ``null``, also not as a string.
+* A ``*`` in a new name stands for the old name. So in the second example, the view ``by_name`` is restored as ``new_by_name``.
+* ``null`` instead of a map means to restore none of them.
+* Those that are not in the map are restored with the names described above. If a name that you chose is taken, the statement returns
+  an error.
+
+The option ``types`` gives other names to user-defined types in the same way. It is needed if the keyspace has a different type with
+the same name. It can't have ``null``, because the table needs all its types::
+
+  RESTORE TABLE ks.new FROM TABLE ks.old WITH types = {'address': 'old_address'};
+
+**Encryption.** The backup of a table with :doc:`encryption at rest </operating-scylla/security/encryption-at-rest>` is encrypted
+with the same key as its SSTables, and the new table has the encryption options that the source table had at the given time. If
+the source wasn't encrypted then but is encrypted now, the new table isn't encrypted, and there is a warning. The
+restore needs every key that encrypted the table since the last snapshot before the given time. If a key doesn't exist any more,
+what it encrypted is missing from the new table, and there is a warning in ``system.table_restores``. If the key is in a local file
+(``LocalFileSystemKeyProviderFactory``), all the nodes must have the same file. A statement that enables continuous backup for such a
+table returns a warning, which says which nodes have different keys. All the nodes should also have the same
+``user_info_encryption``: a node where it isn't enabled backs up in plain text. This is checked from time to time, and if the nodes
+are different, it is in the log of one of them, and the metric ``scylla_pitr_encryption_differences`` isn't 0. If the key of a table
+isn't available now, for example because the key server is down, nothing is backed up until it is available again, and the metric
+``scylla_pitr_missing_encryption_key`` is 1. The backup then continues from where it stopped.
+
+Only the data is encrypted. Anyone who can read the bucket can see the names of the keyspaces and tables, their full definitions
+(columns, types, indexes, views, comments, and the names of encryption keys, but not the keys), and when and how much was written to
+each table. The few largest partition and clustering keys of a table may also be visible. So limit who can read the bucket, even if
+all the tables are encrypted.
+
+**Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
+STORAGE``. The user gets all the permissions on the new table.
+
+.. warning:: Any user with these two permissions can read every table that is backed up, by restoring it, even without a
+   permission on the original table. ``ALL OBJECT STORAGE`` can't be limited to some of the tables. Before you grant ``SELECT`` on it
+   for any purpose, consider that it allows this too.
 
 * :doc:`Apache Cassandra Query Language (CQL) Reference </cql/index>`
 

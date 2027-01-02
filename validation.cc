@@ -12,7 +12,9 @@
 #include "schema/schema.hh"
 #include "keys/keys.hh"
 #include "data_dictionary/data_dictionary.hh"
+#include "db/pitr/restore_mark.hh"
 #include "exceptions/exceptions.hh"
+#include "view_info.hh"
 
 namespace validation {
 
@@ -64,7 +66,15 @@ validate_column_family(data_dictionary::database db, const sstring& keyspace_nam
         throw exceptions::table_not_defined_exception(keyspace_name, cf_name);
     }
 
-    return t->schema();
+    auto s = t->schema();
+    db::pitr::check_not_being_restored(*s);
+    if (s->is_view()) {
+        // The views of a restored table are built before the restore ends.
+        if (const auto base = db.try_find_table(s->view_info()->base_id())) {
+            db::pitr::check_not_being_restored(*base->schema());
+        }
+    }
+    return s;
 }
 
 void validate_keyspace(data_dictionary::database db, const sstring& keyspace_name) {

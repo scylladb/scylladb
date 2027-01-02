@@ -91,6 +91,7 @@ public:
 
 
     future<std::tuple<key_ptr, opt_bytes>> key(const key_info&, opt_bytes = {}) override;
+    future<key_ptr> existing_key(const key_info&, opt_bytes id) override;
     future<> validate() const override;
     future<> maybe_initialize_tables();
     static future<> do_initialize_tables(::replica::database& db, service::migration_manager&);
@@ -197,12 +198,12 @@ void replicated_key_provider::store_key(const key_id& id, const UUID& uuid, key_
 }
 
 opt_bytes replicated_key_provider::decode_id(const opt_bytes& b) {
-    if (b) {
+    if (b && b->size() == header_size) {
         auto i = b->begin();
         auto v = *i++;
-        if (v == version && b->size() == 33) {
-            bytes id(i + 1, i + 1 + 16);
-            bytes md(i + 1 + 16, b->end());
+        if (v == version) {
+            bytes id(i, i + 16);
+            bytes md(i + 16, b->end());
             if (calculate_md5(id) == md) {
                 return id;
             }
@@ -280,6 +281,23 @@ future<std::tuple<key_ptr, opt_bytes>> replicated_key_provider::key(const key_in
     co_return std::make_tuple(k, local_fallback_id);
 }
 
+future<key_ptr> replicated_key_provider::existing_key(const key_info& info, opt_bytes id) {
+    // Don't use key(): it ignores an ID that isn't valid, and then it may create
+    // a key, and it also creates the local key if that is missing.
+    auto uuid = decode_id(id);
+    if (!uuid) {
+        throw missing_resource_error("Not a valid ID of a replicated key");
+    }
+    if (*uuid == local_fallback_bytes) {
+        co_return co_await _local_provider->existing_key(info, std::nullopt);
+    }
+    // The table can't have another ID, and a query for it would be an error.
+    if (!utils::UUID_gen::get_UUID(*uuid).is_timestamp() || !_ctxt.get_database().local().has_schema(replicated_key_provider_factory::KSNAME, TABLENAME)) {
+        throw missing_resource_error("There is no replicated key with this ID");
+    }
+    co_return std::get<key_ptr>(co_await get_key(info, std::move(uuid)));
+}
+
 future<std::tuple<UUID, key_ptr>> replicated_key_provider::get_key(const key_info& info, opt_bytes opt_id) {
     if (!_initialized) {
         co_await maybe_initialize_tables();
@@ -311,7 +329,7 @@ future<std::tuple<UUID, key_ptr>> replicated_key_provider::get_key(const key_inf
         // if we find nothing, and we actually queried a specific key (by uuid), we've failed.
         if (res->empty()) {
             log.debug("Could not find key {}", id.id);
-            throw std::runtime_error(fmt::format("Unable to find key for cipher={} strength={} id={}", cipher, id.info.len, uuid));
+            throw missing_resource_error(fmt::format("Unable to find key for cipher={} strength={} id={}", cipher, id.info.len, uuid));
         }
     } else {
         log.debug("Finding key ({})", info);

@@ -263,6 +263,95 @@ void manifest_json::tablet_info::register_params() {
     add(&repaired_at, "repaired_at");
 }
 
+manifest_json::node_positions::node_positions() {
+    register_params();
+}
+
+manifest_json::node_positions::node_positions(const node_positions& e) {
+    register_params();
+    *this = e;
+}
+
+manifest_json::node_positions& manifest_json::node_positions::operator=(const node_positions& e) {
+    host_id = e.host_id;
+    segment_ids = e.segment_ids;
+    positions = e.positions;
+    first_object = e.first_object;
+    return *this;
+}
+
+void manifest_json::node_positions::register_params() {
+    add(&host_id, "host_id");
+    add(&segment_ids, "segment_ids");
+    add(&positions, "positions");
+    add(&first_object, "first_object");
+}
+
+manifest_json::continuous_backup_info::continuous_backup_info() {
+    register_params();
+}
+
+manifest_json::continuous_backup_info::continuous_backup_info(const db::snapshot_cut& cut) {
+    register_params();
+    auto to_us = [] (db_clock::time_point t) -> int64_t {
+        return std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count();
+    };
+    // Each node has these by its own clock and data. The backup as a whole has
+    // the latest.
+    std::optional<int64_t> cut_us, max_timestamp, truncate_us;
+    for (const auto& [host, node_cut] : cut.nodes) {
+        cut_us = std::max(cut_us, std::optional(to_us(node_cut.cut_time)));
+        max_timestamp = std::max(max_timestamp, node_cut.max_timestamp);
+        truncate_us = std::max(truncate_us, node_cut.truncated_at.transform(to_us));
+        node_positions node;
+        node.host_id = host.to_sstring();
+        for (const auto& rp : node_cut.positions) {
+            node.segment_ids.push(rp.base_id());
+            node.positions.push(uint64_t(rp.pos));
+        }
+        if (node_cut.first_object) {
+            node.first_object = *node_cut.first_object;
+        }
+        nodes.push(std::move(node));
+    }
+    auto set = [] (json::json_element<int64_t>& element, const std::optional<int64_t>& value) {
+        if (value) {
+            element = *value;
+        }
+    };
+    set(cut_time, cut_us);
+    set(max_write_timestamp, max_timestamp);
+    set(last_truncate_time, truncate_us);
+    set(period_start, cut.period_start);
+    for (const auto& host : cut.left) {
+        left_nodes.push(host.to_sstring());
+    }
+}
+
+manifest_json::continuous_backup_info::continuous_backup_info(const continuous_backup_info& e) {
+    register_params();
+    *this = e;
+}
+
+manifest_json::continuous_backup_info& manifest_json::continuous_backup_info::operator=(const continuous_backup_info& e) {
+    cut_time = e.cut_time;
+    max_write_timestamp = e.max_write_timestamp;
+    last_truncate_time = e.last_truncate_time;
+    period_start = e.period_start;
+    nodes = e.nodes;
+    left_nodes = e.left_nodes;
+    return *this;
+}
+
+void manifest_json::continuous_backup_info::register_params() {
+    add(&cut_time, "cut_time");
+    add(&max_write_timestamp, "max_write_timestamp");
+    add(&last_truncate_time, "last_truncate_time");
+    add(&period_start, "period_start");
+    add(&nodes, "nodes");
+    add(&left_nodes, "left_nodes");
+}
+
 manifest_json::manifest_json() {
     register_params();
 }
@@ -276,6 +365,7 @@ manifest_json::manifest_json(manifest_json&& e) {
     sstables = std::move(e.sstables);
     tablets = std::move(e.tablets);
     nodes = std::move(e.nodes);
+    continuous_backup = std::move(e.continuous_backup);
 }
 
 manifest_json& manifest_json::operator=(manifest_json&& e) {
@@ -287,6 +377,7 @@ manifest_json& manifest_json::operator=(manifest_json&& e) {
         sstables = std::move(e.sstables);
         tablets = std::move(e.tablets);
         nodes = std::move(e.nodes);
+        continuous_backup = std::move(e.continuous_backup);
     }
     return *this;
 }
@@ -299,6 +390,7 @@ void manifest_json::register_params() {
     add(&sstables, "sstables");
     add(&tablets, "tablets");
     add(&nodes, "nodes");
+    add(&continuous_backup, "continuous_backup");
 }
 
 static std::optional<gc_clock::time_point> get_time(const rjson::value& snapshot, const char* name) {

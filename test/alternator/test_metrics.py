@@ -422,6 +422,23 @@ def test_ttl_operations(test_table_s, metrics):
         with pytest.raises(ClientError, match='ValidationException'):
             client.update_time_to_live(TableName=test_table_s.name)
 
+# Test counters for the operations on backups. They are counted also if they
+# fail, so this doesn't need a backup, or a place for backups.
+def test_backup_operations(test_table_s, metrics):
+    with check_increases_operation(metrics, ['DescribeContinuousBackups', 'UpdateContinuousBackups', 'RestoreTableToPointInTime',
+                                             'ListBackups', 'DescribeBackup', 'RestoreTableFromBackup']):
+        client = test_table_s.meta.client
+        client.describe_continuous_backups(TableName=test_table_s.name)
+        client.list_backups(Limit=1)
+        with pytest.raises(ClientError, match='ValidationException'):
+            client.update_continuous_backups(TableName=test_table_s.name)
+        with pytest.raises(ClientError, match='ValidationException'):
+            client.restore_table_to_point_in_time(SourceTableName=test_table_s.name, TargetTableName=unique_table_name())
+        with pytest.raises(ClientError, match='ValidationException'):
+            client.describe_backup(BackupArn='dog')
+        with pytest.raises(ClientError, match='ValidationException'):
+            client.restore_table_from_backup(BackupArn='dog', TargetTableName=unique_table_name())
+
 # Test counters for ListStreams, DescribeStream, GetShardIterator, GetRecords:
 def test_streams_operations(test_table_s, dynamodbstreams, metrics):
     # Just to verify that these operations are counted, they don't have
@@ -443,9 +460,7 @@ def test_streams_operations(test_table_s, dynamodbstreams, metrics):
 
 # TODO: The following DynamoDB operations are not yet supported by Alternator,
 # so we can't increment their metrics so we don't have tests for them:
-# CreateBackup, DeleteBackup, DescribeBackup, DescribeContinuousBackups,
-# ListBackups, RestoreTableFromBackup, RestoreTableToPointInTime,
-# UpdateContinuousBackups, TransactGetItems, TransactWriteItems,
+# CreateBackup, DeleteBackup, TransactGetItems, TransactWriteItems,
 # CreateGlobalTable, DescribeGlobalTable, DescribeGlobalTableSettings,
 # ListGlobalTables, UpdateGlobalTable, UpdateGlobalTableSettings,
 # DescribeLimits.

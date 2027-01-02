@@ -42,6 +42,8 @@
 #include "db/config.hh"
 #include "db/batchlog.hh"
 #include "db/batchlog_manager.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/pitr/base_cut.hh"
 #include "db/hints/manager.hh"
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -93,6 +95,7 @@
 #include "utils/result_combinators.hh"
 #include "utils/result_loop.hh"
 #include "utils/result_try.hh"
+#include "utils/chain_abort_source.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 #include "utils/tuple_utils.hh"
@@ -280,6 +283,7 @@ class storage_proxy::remote {
     raft_group0_client& _group0_client;
     topology_state_machine& _topology_state_machine;
     const db::view::view_building_state_machine& _vb_state_machine;
+    sharded<db::cluster_config_manager>& _cluster_config;
     abort_source _group0_as;
 
     // These two could probably share, but nice to
@@ -294,8 +298,10 @@ class storage_proxy::remote {
 
 public:
     remote(storage_proxy& sp, netw::messaging_service& ms, gms::gossiper& g, migration_manager& mm, sharded<db::system_keyspace>& sys_ks,
-                sharded<paxos::paxos_store>& paxos_store, raft_group0_client& group0_client, topology_state_machine& tsm, const db::view::view_building_state_machine& vbsm)
+                sharded<paxos::paxos_store>& paxos_store, raft_group0_client& group0_client, topology_state_machine& tsm, const db::view::view_building_state_machine& vbsm,
+                sharded<db::cluster_config_manager>& cluster_config)
         : _sp(sp), _ms(ms), _gossiper(g), _mm(mm), _sys_ks(sys_ks), _paxos_store(paxos_store), _group0_client(group0_client), _topology_state_machine(tsm), _vb_state_machine(vbsm)
+        , _cluster_config(cluster_config)
         , _truncate_gate("storage_proxy::remote::truncate_gate")
         , _snapshot_gate("storage_proxy::remote::snapshot_gate")
         , _connection_dropped(std::bind_front(&remote::connection_dropped, this))
@@ -516,9 +522,9 @@ public:
         }
     }
 
-    future<> snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>>& ks_cf_names, sstring tag, const db::snapshot_options& opts) {
+    future<> snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>>& ks_cf_names, sstring tag, const db::snapshot_options& opts, abort_source* as) {
         co_await seastar::with_gate(_snapshot_gate, [&] () -> future<> {
-            co_await request_snapshot_with_tablets(ks_cf_names, tag, opts);
+            co_await request_snapshot_with_tablets(ks_cf_names, tag, opts, as);
         });
     }
 
@@ -529,19 +535,36 @@ public:
                 return sp.remote().snapshot_in_progress(tag);
             });
         }
+        co_return bool(co_await find_snapshot_request([&] (const sstring& t) { return t == tag; }, _group0_as));
+    }
+
+    // The ID of a snapshot request, queued or running, whose tag passes the filter.
+    future<std::optional<utils::UUID>> find_snapshot_request(noncopyable_function<bool(const sstring& tag)> filter, abort_source& as) {
         // The guard brings the local topology state up to date.
-        group0_guard guard = co_await _group0_client.start_operation(_group0_as, raft_timeout{});
+        group0_guard guard = co_await _group0_client.start_operation(as, raft_timeout{});
         auto ids = _topology_state_machine._topology.global_requests_queue;
         if (const auto& id = _topology_state_machine._topology.global_request_id) {
             ids.push_back(*id);
         }
         for (const auto& id : ids) {
             const auto entry = co_await _sys_ks.local().get_topology_request_entry_opt(id);
-            if (entry && entry->snapshot_tag == tag) {
-                co_return true;
+            if (entry && entry->snapshot_tag && filter(*entry->snapshot_tag)) {
+                co_return id;
             }
         }
-        co_return false;
+        co_return std::nullopt;
+    }
+
+    future<> wait_for_snapshots(noncopyable_function<bool(const sstring& tag)> filter, abort_source& caller_as) {
+        // Stop also when the node shuts down.
+        abort_source as;
+        const auto stop_on_shutdown = utils::chain_abort_source(as, _group0_as);
+        const auto stop_for_caller = utils::chain_abort_source(as, &caller_as);
+        while (const auto id = co_await find_snapshot_request([&] (const sstring& tag) { return filter(tag); }, as)) {
+            slogger.info("Waiting for the snapshot request {}", *id);
+            const auto error = co_await _topology_state_machine.wait_for_request_completion(_sys_ks.local(), _group0_client, as, *id, true);
+            slogger.info("The snapshot request {} ended{}{}", *id, error.empty() ? "" : ": ", error);
+        }
     }
 
     future<> send_truncate_blocking(sstring keyspace, sstring cfname, std::chrono::milliseconds timeout_in_ms) {
@@ -1068,7 +1091,7 @@ private:
         co_await replica::database::truncate_table_on_all_shards(_sp._db, _sys_ks, ksname, cfname);
     }
 
-    future<> handle_snapshot_with_tablets(utils::chunked_vector<table_id> ids, sstring tag, gc_clock::time_point ts, bool skip_flush, std::optional<gc_clock::time_point> expiry, service::frozen_topology_guard frozen_guard) {
+    future<> handle_snapshot_with_tablets(utils::chunked_vector<table_id> ids, sstring tag, gc_clock::time_point ts, bool skip_flush, std::optional<gc_clock::time_point> expiry, service::frozen_topology_guard frozen_guard, rpc::optional<utils::chunked_vector<table_id>> tables_to_cut) {
         topology_guard guard(frozen_guard);
         db::snapshot_options opts {
             .skip_flush = skip_flush,
@@ -1077,18 +1100,49 @@ private:
         };
         auto local = _sp.get_token_metadata_ptr()->get_topology().get_location();
         auto me = _sp.get_token_metadata_ptr()->get_topology().my_host_id();
-        co_await coroutine::parallel_for_each(ids, [&] (const table_id& id) -> future<> {
-            if (!_sp._db.local().get_tables_metadata().get_table_if_exists(id)) {
+        const auto to_snapshot = ids | std::ranges::to<std::unordered_set>();
+        const auto to_cut = tables_to_cut.value_or(utils::chunked_vector<table_id>()) | std::ranges::to<std::unordered_set>();
+        // A node with no replica of a table may be asked only to cut its
+        // commitlog, because it may have had a replica earlier.
+        auto tables = to_snapshot;
+        tables.insert(to_cut.begin(), to_cut.end());
+        if (!to_cut.empty()) {
+            // If continuous backup was enabled just now, the archiver of this
+            // node may not know it yet. Until it does, it doesn't keep the
+            // commitlog, and writes after the cut could be lost.
+            co_await _cluster_config.local().refresh();
+        }
+        co_await coroutine::parallel_for_each(tables, [&] (const table_id& id) -> future<> {
+            const auto table = _sp._db.local().get_tables_metadata().get_table_if_exists(id);
+            if (!table) {
                 // Dropped since the operation was created.
                 slogger.warn("Snapshot '{}': table {} no longer exists, skipping", tag, id);
                 co_return;
             }
             try {
-                co_await replica::database::snapshot_table_on_all_shards(_sp._db, id, tag, opts, [&](const db::snapshot_entries& e) -> future<> {
-                    auto s = _sp._db.local().find_schema(id);
+                db::snapshot_node_cut cut;
+                if (to_cut.contains(id)) {
+                    // This must be before the flush, see cut_commitlog().
+                    auto c = co_await db::pitr::cut_commitlog(_sp._db, id);
+                    cut.positions = std::move(c.positions);
+                    cut.first_object = c.first_object;
+                }
+                if (to_snapshot.contains(id)) {
+                    co_await replica::database::snapshot_table_on_all_shards(_sp._db, id, tag, opts, [&](const db::snapshot_entries& e) -> future<> {
+                        auto s = _sp._db.local().find_schema(id);
+                        db::snapshot_table_helper sth(_sp.system_keyspace().query_processor());
+                        co_await sth.insert_snapshot_entries(tag, s->ks_name(), s->cf_name(), local.dc, local.rack, me, e);
+                        cut.max_timestamp = e.max_timestamp;
+                    });
+                }
+                if (to_cut.contains(id)) {
+                    cut.cut_time = db_clock::now();
+                    if (const auto t = table->get_truncation_time(); t > db_clock::time_point()) {
+                        cut.truncated_at = t;
+                    }
                     db::snapshot_table_helper sth(_sp.system_keyspace().query_processor());
-                    co_await sth.insert_snapshot_entries(tag, s->ks_name(), s->cf_name(), local.dc, local.rack, me, e);
-                });
+                    co_await sth.insert_snapshot_node_cut(tag, table->schema()->ks_name(), table->schema()->cf_name(), me, cut);
+                }
             } catch (const replica::no_such_column_family&) {
                 // Dropped since the operation was created.
                 slogger.warn("Snapshot '{}': table {} no longer exists, skipping", tag, id);
@@ -1242,18 +1296,26 @@ private:
     using can_replace_op_with_ongoing_func = std::function<bool(const db::system_keyspace::topology_requests_entry&, const service::global_topology_request&)>;
     using create_op_mutations_func = std::function<global_topology_request(topology_request_tracking_mutation_builder&)>;
 
-    future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin) {
+    future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin,
+            abort_source* caller_as = nullptr) {
         if (this_shard_id() != 0) {
+            if (caller_as) {
+                on_internal_error(slogger, "An abortable topology request must be made on shard 0");
+            }
             // group0 is only set on shard 0
             co_return co_await _sp.container().invoke_on(0, [&] (storage_proxy& sp) {
                 return sp.remote().do_topology_request(reason, begin, can_replace_op, create_mutations, origin);
             });
         }
 
+        // Stop also when the node shuts down, as without caller_as.
+        abort_source as;
+        const auto stop_on_shutdown = utils::chain_abort_source(as, _group0_as);
+        const auto stop_for_caller = utils::chain_abort_source(as, caller_as);
         // Create the global topology request
         utils::UUID global_request_id;
         while (true) {
-            group0_guard guard = co_await _group0_client.start_operation(_group0_as, raft_timeout{});
+            group0_guard guard = co_await _group0_client.start_operation(as, raft_timeout{});
 
             auto desc = begin();
 
@@ -1297,7 +1359,7 @@ private:
             topology_change change{{builder.build(), trbuilder.build()}};
             group0_command g0_cmd = _group0_client.prepare_command(std::move(change), guard, reason);
             try {
-                co_await _group0_client.add_entry(std::move(g0_cmd), std::move(guard), _group0_as, raft_timeout{});
+                co_await _group0_client.add_entry(std::move(g0_cmd), std::move(guard), as, raft_timeout{});
                 co_await utils::get_local_injector().inject("do_topology_request/request_added", utils::wait_for_message(5min));
                 break;
             } catch (group0_concurrent_modification&) {
@@ -1307,7 +1369,7 @@ private:
 
         // Wait for the topology request to complete
         sstring error = co_await _topology_state_machine.wait_for_request_completion(_sys_ks.local(),
-                _group0_client, _group0_as, global_request_id, true);
+                _group0_client, as, global_request_id, true);
         if (!error.empty()) {
             throw std::runtime_error(error);
         }
@@ -1341,7 +1403,7 @@ private:
         );
     }
 
-    future<> request_snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>> ks_cf_names, sstring tag, const db::snapshot_options& opts) {
+    future<> request_snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>> ks_cf_names, sstring tag, const db::snapshot_options& opts, abort_source* as) {
         std::unordered_set<table_id> ids;
         co_await do_topology_request("Snapshot table"
             , [&] {
@@ -1377,6 +1439,7 @@ private:
                 return global_topology_request::snapshot_tables;
             }
             , "request_snapshot_with_tablets"
+            , as
         );
     }
 
@@ -4740,13 +4803,13 @@ future<> storage_proxy::send_to_endpoint(
         tracing::trace_state_ptr tr_state,
         write_stats& stats,
         allow_hints allow_hints,
-        is_cancellable cancellable) {
+        is_cancellable cancellable,
+        std::optional<clock_type::time_point> timeout) {
     utils::latency_counter lc;
     lc.start();
 
-    std::optional<clock_type::time_point> timeout;
     db::consistency_level cl = allow_hints ? db::consistency_level::ANY : db::consistency_level::ONE;
-    if (type == db::write_type::VIEW) {
+    if (!timeout && type == db::write_type::VIEW) {
         // View updates have a near-infinite timeout to avoid incurring the extra work of writing hints
         // and to apply backpressure.
         timeout = clock_type::now() + 5min;
@@ -4792,7 +4855,8 @@ future<> storage_proxy::send_to_endpoint(
         db::write_type type,
         tracing::trace_state_ptr tr_state,
         allow_hints allow_hints,
-        is_cancellable cancellable) {
+        is_cancellable cancellable,
+        std::optional<clock_type::time_point> timeout) {
     return send_to_endpoint(
             std::make_unique<shared_mutation>(std::move(fm_a_s)),
             std::move(ermp),
@@ -4802,7 +4866,8 @@ future<> storage_proxy::send_to_endpoint(
             std::move(tr_state),
             get_stats(),
             allow_hints,
-            cancellable);
+            cancellable,
+            timeout);
 }
 
 future<> storage_proxy::send_hint_to_endpoint(frozen_mutation_and_schema fm_a_s, locator::effective_replication_map_ptr ermp, locator::host_id target, host_id_vector_topology_change pending_endpoints) {
@@ -7543,7 +7608,7 @@ future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std:
     }
 }
 
-future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts) {
+future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts, abort_source* as) {
     if (!features().snapshot_as_topology_operation) {
         throw std::runtime_error("Cannot do cluster wide snapshot. Feature 'snapshot_as_topology_operation' is not available in cluster");
     }
@@ -7563,11 +7628,15 @@ future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstri
     auto table_pairs = ks_tables | std::views::transform([](auto& p) { return std::pair<sstring, sstring>(p.first, p.second); }) 
         | std::ranges::to<std::vector>()
         ;
-    co_await remote().snapshot_with_tablets(table_pairs, tag, opts);
+    co_await remote().snapshot_with_tablets(table_pairs, tag, opts, as);
 }
 
 future<bool> storage_proxy::snapshot_in_progress(sstring tag) {
     co_return co_await remote().snapshot_in_progress(tag);
+}
+
+future<> storage_proxy::wait_for_snapshots(noncopyable_function<bool(const sstring& tag)> filter, abort_source& as) {
+    return remote().wait_for_snapshots(std::move(filter), as);
 }
 
 db::system_keyspace& storage_proxy::system_keyspace() {
@@ -7580,8 +7649,9 @@ const db::view::view_building_state_machine& storage_proxy::view_building_state_
 
 
 void storage_proxy::start_remote(netw::messaging_service& ms, gms::gossiper& g, migration_manager& mm, sharded<db::system_keyspace>& sys_ks,
-        sharded<paxos::paxos_store>& paxos_store, raft_group0_client& group0_client, topology_state_machine& tsm, const db::view::view_building_state_machine& vbsm) {
-    _remote = std::make_unique<struct remote>(*this, ms, g, mm, sys_ks, paxos_store, group0_client, tsm, vbsm);
+        sharded<paxos::paxos_store>& paxos_store, raft_group0_client& group0_client, topology_state_machine& tsm, const db::view::view_building_state_machine& vbsm,
+        sharded<db::cluster_config_manager>& cluster_config) {
+    _remote = std::make_unique<struct remote>(*this, ms, g, mm, sys_ks, paxos_store, group0_client, tsm, vbsm, cluster_config);
 }
 
 future<> storage_proxy::stop_remote() {

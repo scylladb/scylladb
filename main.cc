@@ -73,6 +73,11 @@
 #include "db/commitlog/commitlog.hh"
 #include "db/hints/manager.hh"
 #include "db/commitlog/commitlog_replayer.hh"
+#include "db/pitr/archiver.hh"
+#include "db/pitr/base_scheduler.hh"
+#include "db/pitr/history_uploader.hh"
+#include "db/pitr/replay.hh"
+#include "db/pitr/restore.hh"
 #include "db/view/view_builder.hh"
 #include "utils/error_injection.hh"
 #include "utils/runtime.hh"
@@ -2469,6 +2474,18 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             checkpoint(stop_signal, "starting commit log");
             auto cl = db.local().commitlog();
 
+            // Before the replayed segments are deleted below, because their
+            // writes may still have to be archived. It is stopped after the
+            // drain, which releases the last segments.
+            static sharded<db::pitr::archiver> archiver;
+            archiver.start(db::pitr::archiver::config{.sched_group = dbcfg.commitlog_scheduling_group},
+                    std::ref(db), std::ref(sys_ks), std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata)).get();
+            auto stop_archiver = defer_verbose_shutdown("commitlog archiver", [] {
+                archiver.invoke_on_all(&db::pitr::archiver::stop_archiving).get();
+                archiver.stop().get();
+            });
+            archiver.invoke_on_all(&db::pitr::archiver::attach).get();
+
             utils::get_local_injector().inject("stop_after_starting_commitlog",
                 [] { std::raise(SIGSTOP); });
 
@@ -2560,7 +2577,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             });
 
             checkpoint(stop_signal, "initializing storage proxy RPC verbs");
-            proxy.invoke_on_all(&service::storage_proxy::start_remote, std::ref(messaging), std::ref(gossiper), std::ref(mm), std::ref(sys_ks), std::ref(paxos_store), std::ref(group0_client), std::ref(tsm), std::ref(vbsm)).get();
+            proxy.invoke_on_all(&service::storage_proxy::start_remote, std::ref(messaging), std::ref(gossiper), std::ref(mm), std::ref(sys_ks), std::ref(paxos_store), std::ref(group0_client), std::ref(tsm), std::ref(vbsm), std::ref(cluster_config_manager)).get();
             auto stop_proxy_handlers = defer_verbose_shutdown("storage proxy RPC verbs", [&proxy] {
                 proxy.invoke_on_all(&service::storage_proxy::stop_remote).get();
             });
@@ -2754,7 +2771,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             });
 
             checkpoint(stop_signal, "starting sstables loader");
-            sst_loader.start(std::ref(db), std::ref(ss), std::ref(messaging), std::ref(view_builder), std::ref(view_building_worker), std::ref(task_manager), std::ref(sstm), std::ref(sys_dist_ks), dbcfg.streaming_scheduling_group).get();
+            sst_loader.start(std::ref(db), std::ref(ss), std::ref(mm), std::ref(messaging), std::ref(view_builder), std::ref(view_building_worker), std::ref(task_manager), std::ref(sstm), std::ref(sys_dist_ks), dbcfg.streaming_scheduling_group).get();
             auto stop_sst_loader = defer_verbose_shutdown("sstables loader", [&sst_loader] {
                 sst_loader.stop().get();
             });
@@ -2817,7 +2834,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                         : std::move(*recovered_raft_logs[this_shard_id()]));
             }).get();
 
-            api::set_server_storage_service(ctx, ss, snapshot_ctl, group0_client).get();
+            api::set_server_storage_service(ctx, ss, snapshot_ctl, archiver, group0_client).get();
             auto stop_ss_api = defer_verbose_shutdown("storage service API", [&ctx] {
                 api::unset_server_storage_service(ctx).get();
             });
@@ -2921,6 +2938,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 start_cql(*cql_maintenance_server_ctl, stop_maintenance_cql, "maintenance native server");
             }
 
+            archiver.invoke_on(0, [&] (db::pitr::archiver& a) { return a.start_archiving(group0_client); }).get();
+
             // Semantic validation of sstable compression parameters from config.
             // Adding here (i.e., after `join_cluster`) to ensure that the
             // required SSTABLE_COMPRESSION_DICTS cluster feature has been negotiated.
@@ -3020,6 +3039,46 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             utils::get_local_injector().inject("stop_after_starting_auth_service",
                 [] { std::raise(SIGSTOP); });
+
+            static sharded<db::pitr::history_uploader> pitr_history_uploader;
+            pitr_history_uploader.start(db::pitr::history_uploader::config{.sched_group = dbcfg.backup_scheduling_group}, std::ref(qp), std::ref(group0_service),
+                    std::ref(cluster_config_manager), std::ref(sstm), std::ref(archiver)).get();
+            auto stop_pitr_history_uploader = defer_verbose_shutdown("point-in-time recovery history", [] {
+                pitr_history_uploader.stop().get();
+            });
+            pitr_history_uploader.invoke_on(0, &db::pitr::history_uploader::start_uploading).get();
+
+            static sharded<db::pitr::replayer> pitr_replayer;
+            pitr_replayer.start(db::pitr::replayer::config{.sched_group = dbcfg.streaming_scheduling_group}, std::ref(db), std::ref(proxy),
+                    std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper), std::ref(archiver), std::ref(pitr_history_uploader), std::ref(messaging),
+                    std::ref(qp)).get();
+            auto stop_pitr_replayer = defer_verbose_shutdown("point-in-time replay", [] {
+                pitr_replayer.stop().get();
+            });
+
+            api::set_server_continuous_backup(ctx, pitr_replayer, pitr_history_uploader).get();
+            auto stop_continuous_backup_api = defer_verbose_shutdown("continuous backup API", [&ctx] {
+                api::unset_server_continuous_backup(ctx).get();
+            });
+
+            static sharded<db::pitr::restorer> pitr_restorer;
+            pitr_restorer.start(std::ref(qp), std::ref(mm), std::ref(group0_service), std::ref(auth_service), std::ref(pitr_replayer), std::ref(ss), std::ref(task_manager)).get();
+            auto stop_pitr_restorer = defer_verbose_shutdown("point-in-time restores", [] {
+                pitr_restorer.stop().get();
+            });
+            pitr_restorer.invoke_on(0, &db::pitr::restorer::start_coordinator).get();
+
+            static sharded<db::pitr::base_scheduler> pitr_base_scheduler;
+            pitr_base_scheduler.start(std::ref(qp), std::ref(mm), std::ref(group0_service), std::ref(snapshot_ctl), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper)).get();
+            auto stop_pitr_base_scheduler = defer_verbose_shutdown("point-in-time recovery snapshots", [] {
+                pitr_base_scheduler.stop().get();
+            });
+            pitr_base_scheduler.invoke_on(0, &db::pitr::base_scheduler::start_scheduling).get();
+
+            api::set_server_tablet_restore(ctx, sst_loader, pitr_restorer, qp).get();
+            auto stop_tablet_restore_api = defer_verbose_shutdown("tablet restore API", [&ctx] {
+                api::unset_server_tablet_restore(ctx).get();
+            });
 
             api::set_server_authorization_cache(ctx, auth_service).get();
             auto stop_authorization_cache_api = defer_verbose_shutdown("authorization cache api", [&ctx] {

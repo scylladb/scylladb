@@ -80,6 +80,11 @@ public:
     /* This table is used by the backup and restore code to store snapshot nodes. */
     static constexpr auto SNAPSHOT_NODES = "snapshot_nodes";
 
+    /* This table is used by the backup and restore code to store where the writes that a
+     * snapshot may not have begin in the commitlog of each node. Only tables with
+     * continuous backup have it. */
+    static constexpr auto SNAPSHOT_CUTS = "snapshot_cuts";
+
     /* This table is used by the backup and restore code to store per-sstable metadata.
      * The data the coordinator node puts in this table comes from the snapshot manifests. */
     static constexpr auto SNAPSHOT_SSTABLES = "snapshot_sstables";
@@ -271,6 +276,8 @@ public:
     future<> insert_snapshot_attempt(std::string_view tag, utils::UUID attempt,
             snapshot_attempt_committed committed = snapshot_attempt_committed::no,
             db::consistency_level cl = db::consistency_level::QUORUM);
+    /* The tags of all the cluster snapshots, also of those that are being taken. */
+    future<std::vector<sstring>> get_snapshot_tags(db::consistency_level cl = db::consistency_level::QUORUM);
     future<std::vector<snapshot_attempt_entry>> get_snapshot_attempts(std::string_view tag,
             db::consistency_level cl = db::consistency_level::QUORUM);
     future<> delete_snapshot_attempt(std::string_view tag, utils::UUID attempt,
@@ -351,6 +358,26 @@ public:
     future<utils::chunked_vector<snapshot_node_entry>> get_snapshot_nodes(std::string_view snapshot_name
         , std::string_view datacenter = {}
         , std::string_view rack = {}
+        , db::consistency_level cl = db::consistency_level::QUORUM
+    );
+
+    /* The coordinator of the snapshot calls this before it asks the nodes for a cut. See snapshot_cut about the arguments. */
+    future<> insert_snapshot_cut_members(std::string_view snapshot_name, std::string_view keyspace, std::string_view table
+        , const std::unordered_set<locator::host_id>& members, const std::unordered_set<locator::host_id>& left
+        , std::optional<api::timestamp_type> period_start, db::consistency_level cl = db::consistency_level::QUORUM
+    );
+
+    future<> insert_snapshot_node_cut(std::string_view snapshot_name, std::string_view keyspace, std::string_view table
+        , locator::host_id node, const snapshot_node_cut& cut
+        , db::consistency_level cl = db::consistency_level::QUORUM
+    );
+
+    /* Returns nullopt if the snapshot was taken without a cut of this table. */
+    future<std::optional<snapshot_cut>> get_snapshot_cut(std::string_view snapshot_name, std::string_view keyspace, std::string_view table
+        , db::consistency_level cl = db::consistency_level::QUORUM
+    );
+
+    future<> delete_snapshot_cut(std::string_view snapshot_name, std::string_view keyspace, std::string_view table, int64_t write_timestamp
         , db::consistency_level cl = db::consistency_level::QUORUM
     );
 

@@ -480,12 +480,10 @@ SEASTAR_TEST_CASE(test_group0_hard_timeout_history_present_is_always_success) {
             auto guard = co_await rclient.start_operation(as);
             service::group0_batch mc(std::move(guard));
             mc.add_mutation(co_await insert_mut(2));
-            // Jump past the GC window so the row for key=2 would be GC-eligible
-            // by time — but it is present in the history table, so commit must
-            // succeed regardless.
-            auto gc_dur = rclient.get_history_gc_duration();
-            forward_jump_clocks(gc_dur + std::chrono::seconds{1});
-            auto restore_clocks = defer([gc_dur] noexcept { forward_jump_clocks(-(gc_dur + std::chrono::seconds{1})); });
+            // With gc_duration=0, the row for key=2 would be GC-eligible by time
+            // — but it is present in the history table, so commit must succeed
+            // regardless.
+            rclient.set_history_gc_duration(gc_clock::duration{0});
             // Row present => success, must not throw.
             co_await std::move(mc).commit(rclient, as, ::service::raft_timeout{});
         }
@@ -512,6 +510,11 @@ SEASTAR_TEST_CASE(test_group0_hard_timeout_history_absent_not_gc_eligible_is_con
 
         co_await e.execute_cql("CREATE TABLE test_group0_hard_timeout (key int PRIMARY KEY)");
         rclient.set_history_gc_duration(std::chrono::hours{1});
+
+        // An offset that a test adds to the clocks doesn't make commands look
+        // older than they are.
+        forward_jump_clocks(std::chrono::hours{2});
+        auto restore_clocks = defer([] noexcept { forward_jump_clocks(-std::chrono::hours{2}); });
 
         // Extra unit so two start_operation()s can be held concurrently (mirrors
         // test_concurrent_group0_modifications).
@@ -576,12 +579,10 @@ SEASTAR_TEST_CASE(test_group0_hard_timeout_history_absent_gc_eligible_is_hard_ti
 
         service::group0_batch mc_a(std::move(guard_a));
         mc_a.add_mutation(co_await insert_mut(2));
-        // Jump past the GC window: A's prev_state_id entry is absent (never
-        // applied due to prev_state_id mismatch) and now GC-eligible by time =>
-        // ambiguous => must throw group0_hard_timeout.
-        auto gc_dur = rclient.get_history_gc_duration();
-        forward_jump_clocks(gc_dur + std::chrono::seconds{1});
-        auto restore_clocks = defer([gc_dur] noexcept { forward_jump_clocks(-(gc_dur + std::chrono::seconds{1})); });
+        // gc_duration=0: A's prev_state_id entry is absent (never applied due to
+        // prev_state_id mismatch) and now GC-eligible by time => ambiguous =>
+        // must throw group0_hard_timeout.
+        rclient.set_history_gc_duration(gc_clock::duration{0});
         BOOST_CHECK_EXCEPTION(co_await std::move(mc_a).commit(rclient, as, ::service::raft_timeout{}),
                 service::group0_hard_timeout, [] (const service::group0_hard_timeout&) { return true; });
     });

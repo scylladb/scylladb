@@ -20,6 +20,7 @@
 #include "cdc/generation_service.hh"
 #include "cdc/log.hh"
 #include "cdc/metadata.hh"
+#include "db/pitr/restore.hh"
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "db/virtual_table.hh"
@@ -469,6 +470,76 @@ public:
             }
 
             co_await result.emit_partition_end();
+        }
+    }
+};
+
+// Shows what db::pitr::list_restorable_tables() returns.
+class restorable_tables_table : public memtable_filling_virtual_table {
+    sharded<db::system_keyspace>& _sys_ks;
+public:
+    explicit restorable_tables_table(sharded<db::system_keyspace>& sys_ks)
+        : memtable_filling_virtual_table(build_schema())
+        , _sys_ks(sys_ks)
+    {
+        _shard_aware = true;
+    }
+
+    static schema_ptr build_schema() {
+        auto id = generate_legacy_id(system_keyspace::NAME, system_keyspace::RESTORABLE_TABLES);
+        return schema_builder(this_smp_shard_count(), system_keyspace::NAME, system_keyspace::RESTORABLE_TABLES, std::make_optional(id))
+            .with_column("keyspace_name", utf8_type, column_kind::partition_key)
+            .with_column("table_name", utf8_type, column_kind::clustering_key)
+            .with_column("table_id", uuid_type, column_kind::clustering_key)
+            // A table has a row for each range of times that it can be restored
+            // to, and one row if there are none. Two tables can also have the
+            // same name and ID, if the second one was created with the ID of
+            // the first one, but they didn't have a backup at the same time.
+            .with_column("backup_start", timestamp_type, column_kind::clustering_key)
+            .with_column("earliest", timestamp_type)
+            .with_column("latest", timestamp_type)
+            .with_column("dropped", timestamp_type)
+            .set_comment("The tables that have a continuous backup, also if they were dropped, and the times that they can be restored to")
+            .with_hash_version()
+            .build();
+    }
+
+    future<> execute(std::function<void(mutation)> mutation_sink) override {
+        const auto rounded_down = [] (api::timestamp_type t) {
+            return db_clock::time_point(std::chrono::floor<std::chrono::milliseconds>(std::chrono::microseconds(t)));
+        };
+        const auto make_key = [this] (const sstring& keyspace_name) {
+            return dht::decorate_key(*_s, partition_key::from_single_value(*_s, data_value(keyspace_name).serialize_nonnull()));
+        };
+        const auto tables = co_await db::pitr::list_restorable_tables(_sys_ks.local().query_processor(), [&] (const sstring& keyspace_name, const sstring&) {
+            return this_shard_owns(make_key(keyspace_name));
+        });
+        for (const auto& t : tables) {
+            mutation m(_s, make_key(t.keyspace_name));
+            const auto add_row = [&] (api::timestamp_type backup_start, const db::pitr::restorable_times* times) {
+                auto& row = m.partition().clustered_row(*_s, clustering_key::from_exploded(*_s, {
+                    data_value(t.table_name).serialize_nonnull(), data_value(t.table.uuid()).serialize_nonnull(),
+                    data_value(rounded_down(backup_start)).serialize_nonnull()}));
+                // The row exists also if all its other columns are null.
+                row.apply(row_marker(api::new_timestamp()));
+                auto& cells = row.cells();
+                if (times) {
+                    // CQL's timestamps have milliseconds. Round them so that the
+                    // table can be restored to both.
+                    set_cell(cells, "earliest", db_clock::time_point(std::chrono::ceil<std::chrono::milliseconds>(std::chrono::microseconds(times->earliest))));
+                    set_cell(cells, "latest", rounded_down(times->latest));
+                }
+                if (t.dropped) {
+                    set_cell(cells, "dropped", rounded_down(*t.dropped));
+                }
+            };
+            if (t.ranges.empty()) {
+                add_row(t.backup_start, nullptr);
+            }
+            for (const auto& times : t.ranges) {
+                add_row(times.backup_start, &times);
+            }
+            mutation_sink(std::move(m));
         }
     }
 };
@@ -2325,6 +2396,7 @@ future<> initialize_virtual_tables(
         co_await add_table(std::make_unique<cluster_status_table>(dist_ss, dist_gossiper));
         co_await add_table(std::make_unique<token_ring_table>(db, dist_ss.local()));
         co_await add_table(std::make_unique<snapshots_table>(dist_db));
+        co_await add_table(std::make_unique<restorable_tables_table>(sys_ks));
         co_await add_table(std::make_unique<protocol_servers_table>(dist_ss.local()));
         co_await add_table(std::make_unique<runtime_info_table>(dist_db, dist_ss.local()));
         co_await add_table(std::make_unique<versions_table>());

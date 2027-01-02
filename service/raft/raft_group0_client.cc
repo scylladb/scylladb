@@ -161,6 +161,23 @@ semaphore& raft_group0_client::read_apply_mutex() {
     return _read_apply_mutex;
 }
 
+// The current time, in microseconds, for the timestamps of group0 commands.
+// Not api::new_timestamp(), which includes the offset that a test can add to the
+// clocks. The timestamps of group0 never go back, so they would stay in the
+// future also after the test removed the offset.
+static api::timestamp_type group0_clock_now() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+utils::observer<table_change> raft_group0_client::observe_table_changes(std::function<void(table_change)> callback) {
+    return _table_changed.observe(std::move(callback));
+}
+
+void raft_group0_client::notify_table_changed(table_change change) const {
+    _table_changed(change);
+}
+
 future<> raft_group0_client::add_entry(group0_command group0_cmd, group0_guard guard, seastar::abort_source& as,
         std::optional<raft_timeout> timeout)
 {
@@ -220,7 +237,7 @@ future<> raft_group0_client::add_entry(group0_command group0_cmd, group0_guard g
     // - otherwise: ambiguous (written-then-GC'd vs never-written) — not safe to retry, group0_hard_timeout instead.
     const auto gc_micros = std::chrono::duration_cast<std::chrono::microseconds>(_history_gc_duration).count();
     const auto new_ts = utils::UUID_gen::micros_timestamp(new_group0_state_id);
-    const auto now_ts = api::new_timestamp();
+    const auto now_ts = group0_clock_now();
     if (new_ts > now_ts - gc_micros) {
         throw group0_concurrent_modification{};
     }
@@ -247,7 +264,7 @@ future<> raft_group0_client::add_entry_unguarded(group0_command group0_cmd, seas
 }
 
 utils::UUID raft_group0_client::generate_group0_state_id(utils::UUID prev_state_id) {
-    auto ts = api::new_timestamp();
+    auto ts = group0_clock_now();
     if (prev_state_id != utils::UUID{}) {
         auto lower_bound = utils::UUID_gen::micros_timestamp(prev_state_id);
         if (ts <= lower_bound) {
@@ -414,7 +431,7 @@ template group0_command raft_group0_client::prepare_command(write_mutations chan
 template group0_command raft_group0_client::prepare_command(write_mutations change, std::string_view description);
 template group0_command raft_group0_client::prepare_command(mixed_change change, group0_guard& guard, std::string_view description);
 
-future<> raft_group0_client::send_group0_read_barrier_to_live_members() {
+future<> raft_group0_client::send_group0_read_barrier_to_live_members() const {
     auto my_id = _raft_gr.get_my_raft_id();
     auto live_members = _gossiper.get_live_members();
 

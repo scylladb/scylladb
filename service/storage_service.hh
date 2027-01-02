@@ -81,6 +81,9 @@ class system_distributed_keyspace;
 class system_keyspace;
 class batchlog_manager;
 class snapshot_ctl;
+namespace pitr {
+class archiver;
+}
 namespace view {
 class view_builder;
 class view_building_worker;
@@ -440,6 +443,8 @@ public:
         return _gossiper;
     };
 
+    netw::messaging_service& messaging() noexcept;
+
     locator::effective_replication_map_factory& get_erm_factory() noexcept {
         return _erm_factory;
     }
@@ -762,7 +767,7 @@ private:
     inet_address_vector_replica_set get_natural_endpoints(const sstring& keyspace, const schema_ptr& schema, const replica::column_family& cf, const partition_key& pk) const;
 
 public:
-    future<> decommission(sharded<db::snapshot_ctl>&);
+    future<> decommission(sharded<db::snapshot_ctl>&, sharded<db::pitr::archiver>&);
 
 private:
     future<> unbootstrap();
@@ -1059,6 +1064,11 @@ public:
     struct all_tokens_tag {};
     future<std::unordered_map<sstring, sstring>> add_repair_tablet_request(table_id table, std::variant<utils::chunked_vector<dht::token>, all_tokens_tag> tokens_variant, std::unordered_set<locator::host_id> hosts_filter, std::unordered_set<sstring> dcs_filter, bool await_completion, locator::tablet_repair_incremental_mode incremental_mode);
     future<> del_repair_tablet_request(table_id table, locator::tablet_task_id);
+    enum class tablet_repair_state { running, done, deleted };
+    // Waits until the request that add_repair_tablet_request() added ends, but
+    // not longer than the timeout. If the table was dropped, the request is
+    // deleted. Must be called on shard 0.
+    future<tablet_repair_state> wait_for_tablet_repair(table_id table, locator::tablet_task_id, std::chrono::milliseconds timeout);
     future<> move_tablet(table_id, dht::token, locator::tablet_replica src, locator::tablet_replica dst, loosen_constraints force = loosen_constraints::no);
     future<> add_tablet_replica(table_id, dht::token, locator::tablet_replica dst, loosen_constraints force = loosen_constraints::no);
     future<> del_tablet_replica(table_id, dht::token, locator::tablet_replica dst, loosen_constraints force = loosen_constraints::no);

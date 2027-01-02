@@ -20,6 +20,8 @@ This section describes the layouts and usage of `system.*` tables.
 - [system.commitlog_cleanups](#systemcommitlog_cleanups)
 - [system.compaction_history](#systemcompaction_history)
 - [system.config](#systemconfig)
+- [system.continuous_backup_periods](#systemcontinuous_backup_periods)
+- [system.continuous_backup_schemas](#systemcontinuous_backup_schemas)
 - [system.corrupt_data](#systemcorrupt_data)
 - [system.custom_indexes](#systemcustom_indexes)
 - [system.dicts](#systemdicts)
@@ -40,6 +42,7 @@ This section describes the layouts and usage of `system.*` tables.
 - [system.raft_state](#systemraft_state)
 - [system.repair_history](#systemrepair_history)
 - [system.repair_tasks](#systemrepair_tasks)
+- [system.restorable_tables](#systemrestorable_tables)
 - [system.role_attributes](#systemrole_attributes)
 - [system.role_members](#systemrole_members)
 - [system.role_permissions](#systemrole_permissions)
@@ -52,6 +55,7 @@ This section describes the layouts and usage of `system.*` tables.
 - [system.snapshots](#systemsnapshots)
 - [system.sstables](#systemsstables)
 - [system.sstables_registry](#systemsstables_registry)
+- [system.table_restores](#systemtable_restores)
 - [system.tablet_sizes](#systemtablet_sizes)
 - [system.tablets](#systemtablets)
 - [system.token_ring](#systemtoken_ring)
@@ -77,6 +81,7 @@ This section describes the layouts and usage of `system.*` tables.
 | **Lightweight Transactions (Paxos)** | [paxos](#systempaxos) |
 | **Compaction** | [compaction_history](#systemcompaction_history) |
 | **Repair** | [repair_history](#systemrepair_history), [repair_tasks](#systemrepair_tasks) |
+| **Backup** | [continuous_backup_periods](#systemcontinuous_backup_periods), [continuous_backup_schemas](#systemcontinuous_backup_schemas), [restorable_tables](#systemrestorable_tables), [table_restores](#systemtable_restores) |
 | **Diagnostic and Monitoring** | [large_partitions](#systemlarge_partitions), [large_rows](#systemlarge_rows), [large_cells](#systemlarge_cells), [clients](#systemclients), [client_routes](#systemclient_routes), [corrupt_data](#systemcorrupt_data), [custom_indexes](#systemcustom_indexes), [protocol_servers](#systemprotocol_servers), [runtime_info](#systemruntime_info) |
 | **Configuration** | [config](#systemconfig), [versions](#systemversions) |
 | **Batchlog** | [batchlog](#systembatchlog), [batchlog_v2](#systembatchlog_v2) |
@@ -563,6 +568,97 @@ UPDATE system.config SET value = '64' WHERE name = 'compaction_throughput_mb_per
 ```
 
 **Related tables:** [versions](#systemversions)
+
+---
+
+## system.continuous_backup_periods
+
+When each table had continuous backup. This tells to which times it can be
+restored. See
+[Point-in-time recovery](point-in-time-recovery.md#which-times-a-table-can-be-restored-to).
+
+Schema:
+```cql
+CREATE TABLE system.continuous_backup_periods (
+    keyspace_name text,
+    table_name text,
+    start_writetime bigint,
+    end_writetime bigint,
+    table_id uuid,
+    location text,
+    starts_empty boolean,
+    first_base_writetime bigint,
+    last_base_writetime bigint,
+    loading boolean,
+    older_writes_until bigint,
+    drop_writetime bigint,
+    real_start_writetime bigint,
+    last_change_writetime bigint,
+    PRIMARY KEY (keyspace_name, table_name, start_writetime)
+);
+```
+
+**Columns:**
+- `keyspace_name`, `table_name`: The table that is backed up
+- `start_writetime`, `end_writetime`: When the period began and ended, as write
+  timestamps in microseconds. `end_writetime` is null if it didn't end
+- `table_id`: The ID of the table that had this name in this period
+- `location`: Where the backup of this period is: `continuous_backup_location`,
+  with the directory of the cluster added to its `prefix`
+- `starts_empty`: Whether the table had no data when the period began
+- `first_base_writetime`, `last_base_writetime`: The times of the first and of
+  the last snapshot of the table that was backed up in this period
+- `loading`: Whether the period began when sstables began to be loaded into the
+  table
+- `older_writes_until`: If not null, the backup may have older writes that aren't
+  a part of this period, although `starts_empty` is true: those with this write
+  timestamp or an earlier one
+- `drop_writetime`: In the last period of a table that was dropped, when that
+  happened. The period ended then, or earlier if continuous backup was disabled
+- `real_start_writetime`: Usually null. If `start_writetime` is later than when
+  the period really began, because the clock of some node was ahead, this is the
+  real time
+- `last_change_writetime`: The timestamp of the last command that changed this
+  period, or the definition of the table while the period was open
+
+**Note:** This table is replicated through group0. The row of a period that
+ended expires after the table's `continuous_backup_retention_seconds`.
+
+---
+
+## system.continuous_backup_schemas
+
+The old schemas of the tables with continuous backup, also of tables that were
+dropped, so that a table can be restored with the schema that it had. See
+[Point-in-time recovery](point-in-time-recovery.md#which-schema-is-restored).
+
+Schema:
+```cql
+CREATE TABLE system.continuous_backup_schemas (
+    keyspace_name text,
+    table_name text,
+    end_writetime bigint,
+    table_id uuid,
+    table_schema blob,
+    views frozen<list<blob>>,
+    types map<text, frozen<list<frozen<tuple<text, text>>>>>,
+    replication map<text, text>,
+    PRIMARY KEY (keyspace_name, table_name, end_writetime)
+);
+```
+
+**Columns:**
+- `keyspace_name`, `table_name`, `table_id`: The table
+- `end_writetime`: Until when the table had this schema, as a write timestamp in
+  microseconds. The current schema of an existing table isn't here
+- `table_schema`: The schema, serialized as when nodes send it to each other
+- `views`: The schemas of the table's materialized views and indexes
+- `types`: The user-defined types that the table uses. For each type, the name
+  and the type of each of its fields
+- `replication`: The replication options of the keyspace
+
+**Note:** This table is replicated through group0. A row expires after the
+table's `continuous_backup_retention_seconds`.
 
 ---
 
@@ -1222,6 +1318,38 @@ CREATE TABLE system.repair_tasks (
 
 ---
 
+## system.restorable_tables
+
+Virtual table with the tables that have a continuous backup, including tables
+that were dropped, and the times that they can be restored to. See
+[Point-in-time recovery](point-in-time-recovery.md#dropped-tables). Several
+tables that had the same name can be here, each with its own `table_id`. A table
+has a row for each range of times that it can be restored to, or one row if
+there are none.
+
+Schema:
+```cql
+CREATE TABLE system.restorable_tables (
+    keyspace_name text,
+    table_name text,
+    table_id uuid,
+    backup_start timestamp,
+    dropped timestamp,
+    earliest timestamp,
+    latest timestamp,
+    PRIMARY KEY (keyspace_name, table_name, table_id, backup_start)
+);
+```
+
+**Columns:**
+- `keyspace_name`, `table_name`, `table_id`: The table
+- `backup_start`: When the backup that has these times began
+- `dropped`: When the table was dropped. Null if it exists
+- `earliest`, `latest`: The first and the last time that the table can be
+  restored to. Null if it can't be restored yet
+
+---
+
 ## system.role_attributes
 
 Stores additional attributes for roles (e.g., service level associations).
@@ -1538,6 +1666,63 @@ CREATE TABLE system.sstables_registry (
 - `state`: State of the SSTable
 - `version`: SSTable format version
 - `format`: SSTable format
+
+---
+
+## system.table_restores
+
+The restores that `RESTORE TABLE` started, each into a new table. See
+[Point-in-time recovery](point-in-time-recovery.md#restoring-a-table). Restores
+of snapshots into existing tables, such as `nodetool restore`, are not here.
+
+Schema:
+```cql
+CREATE TABLE system.table_restores (
+    keyspace_name text,
+    table_name text,
+    end_time timestamp,
+    error text,
+    progress blob,
+    restore_after_writetime bigint,
+    restore_writetime bigint,
+    snapshot_name text,
+    source_keyspace_name text,
+    source_table_id uuid,
+    source_table_name text,
+    start_time timestamp,
+    status text,
+    table_id uuid,
+    views frozen<list<blob>>,
+    warnings text,
+    PRIMARY KEY (keyspace_name, table_name)
+);
+```
+
+**Columns:**
+- `keyspace_name`, `table_name`, `table_id`: The new table. `table_id` is also the
+  id of the restore in the task manager
+- `status`: `RESTORING`, `DONE` or `ABORTED`
+- `error`: Why the restore was aborted. If it is still running but stuck now,
+  what it is waiting for, and since when
+- `warnings`: What may be wrong with the restored data, one problem in each line
+- `source_keyspace_name`, `source_table_name`, `source_table_id`: The table that
+  is restored
+- `restore_writetime`: The time that it is restored to, as a write timestamp in
+  microseconds. Writes with this timestamp or an earlier one are restored
+- `restore_after_writetime`: If not null, only later writes than this are
+  restored
+- `snapshot_name`: The snapshot of the source that the restore begins with. Null
+  if it begins with an empty table
+- `start_time`, `end_time`: When the restore started and ended
+- `progress`: For internal use: what was already done, so that if the group0
+  leader changes, the new one continues from there. Null before this is first
+  saved, and after the restore ended
+- `views`: For internal use: the schemas of the materialized views, including
+  those of indexes, that will be created after the data is restored. Null if
+  there are none, and after the restore ended
+
+**Note:** This table is replicated through group0. A row expires 7 days after its
+restore ended.
 
 ---
 

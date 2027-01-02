@@ -65,6 +65,12 @@ namespace db {
 class snapshot_ctl;
 class config;
 class sstables_format_selector;
+namespace pitr {
+class archiver;
+class history_uploader;
+class replayer;
+class restorer;
+}
 namespace view {
 class view_builder;
 }
@@ -125,7 +131,7 @@ future<> set_server_config(http_context& ctx, db::config& cfg);
 future<> unset_server_config(http_context& ctx);
 future<> set_server_snitch(http_context& ctx, sharded<locator::snitch_ptr>& snitch);
 future<> unset_server_snitch(http_context& ctx);
-future<> set_server_storage_service(http_context& ctx, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>&, service::raft_group0_client&);
+future<> set_server_storage_service(http_context& ctx, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>&, sharded<db::pitr::archiver>&, service::raft_group0_client&);
 future<> unset_server_storage_service(http_context& ctx);
 future<> set_server_sstable_dicts(http_context& ctx, sharded<sstables::dictionary_service>& dicts, service::raft_group0_client&);
 future<> unset_server_sstable_dicts(http_context& ctx);
@@ -133,6 +139,9 @@ future<> set_server_client_routes(http_context& ctx, sharded<service::client_rou
 future<> unset_server_client_routes(http_context& ctx);
 future<> set_server_sstables_loader(http_context& ctx, sharded<sstables_loader>& sst_loader);
 future<> unset_server_sstables_loader(http_context& ctx);
+future<> set_server_tablet_restore(http_context& ctx, sharded<sstables_loader>& sst_loader, sharded<db::pitr::restorer>& restorer,
+        sharded<cql3::query_processor>& qp);
+future<> unset_server_tablet_restore(http_context& ctx);
 future<> set_server_view_builder(http_context& ctx, sharded<db::view::view_builder>& vb, sharded<gms::gossiper>& g);
 future<> unset_server_view_builder(http_context& ctx);
 future<> set_server_repair(http_context& ctx, sharded<repair_service>& repair, sharded<gms::gossip_address_map>& am);
@@ -181,5 +190,8 @@ future<> unset_server_cql_server_test(http_context& ctx);
 future<> set_server_service_levels(http_context& ctx, cql_transport::controller& ctl, sharded<cql3::query_processor>& qp);
 future<> set_server_commitlog(http_context& ctx, sharded<replica::database>&);
 future<> unset_server_commitlog(http_context& ctx);
+future<> set_server_continuous_backup(http_context& ctx, sharded<db::pitr::replayer>& replayer,
+        sharded<db::pitr::history_uploader>& history_uploader);
+future<> unset_server_continuous_backup(http_context& ctx);
 
 }

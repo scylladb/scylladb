@@ -39,6 +39,10 @@
 #include "db/tags/extension.hh"
 #include "db/tags/utils.hh"
 #include "db/schema_tables.hh"
+#include "db/pitr/backup_period.hh"
+#include "db/pitr/local_keys.hh"
+#include "db/pitr/pitr.hh"
+#include "data_dictionary/keyspace_metadata.hh"
 #include "alternator/ttl_tag.hh"
 #include "db/system_keyspace.hh"
 #include "cql3/statements/create_table_statement.hh"
@@ -83,7 +87,10 @@ future<> alter_table_statement::check_access(query_processor& qp, const service:
             type = cdt::ALTER_WITH_OPTS;
         }
     }
-    return state.has_column_family_access(keyspace(), column_family(), auth::permission::ALTER, type);
+    co_await state.has_column_family_access(keyspace(), column_family(), auth::permission::ALTER, type);
+    if (_properties) {
+        co_await db::pitr::check_permission(state, *_properties);
+    }
 }
 
 static data_type validate_alter(const schema& schema, const column_definition& def, const cql3_type& validator)
@@ -630,6 +637,8 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
     // config write remains out-of-band and does not affect that version, per the design's
     // Schema-Backed Ownership rules.
     std::optional<mutation> config_mutation;
+    // Set if the statement sets the option, and also if it removes it.
+    std::optional<db::pitr::enabled_option> new_backup_option;
 
     if (_type == type::opts && _properties) {
         auto schema_extensions = _properties->make_schema_extensions(db.extensions());
@@ -638,7 +647,17 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
         const bool has_legacy_props = _properties->has_non_table_config_properties(db.features());
 
         if (has_config_props) {
-            validate_altered_table(db);
+            auto altered = validate_altered_table(db);
+            const auto updates = _properties->get_config_updates(db.features());
+            if (auto warning = co_await db::pitr::long_retention_warning(qp, updates)) {
+                warnings.push_back(std::move(*warning));
+            }
+            if (updates.contains("continuous_backup_enabled")) {
+                new_backup_option = db::pitr::new_enabled_value(updates);
+            }
+            if (new_backup_option && *new_backup_option == true) {
+                co_await db::pitr::check_allowed_on(qp, *db.find_keyspace(keyspace()).metadata(), *altered);
+            }
             // The mutation is an incremental update of the stored `configs` map (a live
             // cell per assigned key, a per-key tombstone per removed key), so the currently
             // stored map does not need to be read here.
@@ -657,6 +676,14 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
             if (config_mutation) {
                 mutations.push_back(std::move(*config_mutation));
             }
+            if (new_backup_option) {
+                const auto s = db.find_schema(keyspace(), column_family());
+                const auto ks = db.find_keyspace(keyspace()).metadata();
+                co_await db::pitr::record_alter_table(qp, *ks, *s, *s, new_backup_option, mutations, ts);
+                if (auto warning = co_await db::pitr::local_keys_warning(qp, *ks, s.get(), *s, *new_backup_option)) {
+                    warnings.push_back(std::move(*warning));
+                }
+            }
             auto ret = ::make_shared<event::schema_change>(
                     event::schema_change::change_type::UPDATED,
                     event::schema_change::target_type::TABLE,
@@ -667,9 +694,15 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
     }
 
     auto [s, view_updates] = prepare_schema_update(db, options);
-    auto m = co_await service::prepare_column_family_update_announcement(qp.proxy(), std::move(s), std::move(view_updates), ts);
+    auto m = co_await service::prepare_column_family_update_announcement(qp.proxy(), s, std::move(view_updates), ts);
     if (config_mutation) {
         m.push_back(std::move(*config_mutation));
+    }
+    const auto ks = db.find_keyspace(keyspace()).metadata();
+    const auto old = db.find_schema(keyspace(), column_family());
+    co_await db::pitr::record_alter_table(qp, *ks, *old, *s, new_backup_option, m, ts);
+    if (auto warning = co_await db::pitr::local_keys_warning(qp, *ks, old.get(), *s, new_backup_option.value_or(std::nullopt))) {
+        warnings.push_back(std::move(*warning));
     }
 
     using namespace cql_transport;

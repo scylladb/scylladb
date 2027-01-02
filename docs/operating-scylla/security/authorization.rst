@@ -476,10 +476,14 @@ permissions can be granted on which types of resources, and which statements are
      - ``SELECT`` on all tables with pattern search indexes, and on some :ref:`system tables <external-index-system-tables>`
    * - ``SELECT``
      - ``ALL OBJECT STORAGE``
-     - Alternator's ``DescribeExport`` and ``ListExports``
+     - Alternator's ``DescribeExport`` and ``ListExports``. ``RESTORE TABLE`` (with ``CREATE`` on the keyspace of the new
+       table) and Alternator's ``RestoreTableToPointInTime`` and ``RestoreTableFromBackup`` (with ``CREATE`` on ``ALL KEYSPACES``). Together with ``CREATE``, it is enough for :ref:`reading any table that is backed up <restore-table-statement>`,
+       even without a permission on that table
    * - ``MODIFY``
      - ``ALL OBJECT STORAGE``
-     - Alternator's ``ExportTableToPointInTime`` (with ``SELECT`` on the table)
+     - Alternator's ``ExportTableToPointInTime`` (with ``SELECT`` on the table). Enabling continuous backup or setting its
+       retention, with ``CREATE`` or ``ALTER`` of a table or a keyspace or with Alternator's ``UpdateContinuousBackups``
+       (with the permission that the operation itself needs)
    * - ``AUTHORIZE``
      - ``ALL OBJECT STORAGE``
      - ``GRANT PERMISSION`` and ``REVOKE PERMISSION`` on ``ALL OBJECT STORAGE``

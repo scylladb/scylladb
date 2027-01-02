@@ -213,7 +213,7 @@ future<alternator::executor::request_return_type> alternator::executor::list_str
     auto limit = rjson::get_opt<int>(request, "Limit").value_or(100);
     auto streams_start = rjson::get_opt<stream_arn>(request, "ExclusiveStartStreamArn");
 
-    auto table = find_table(_proxy, request);
+    auto table = find_table(_proxy, request, allow_restoring::yes);
     auto db = _proxy.data_dictionary();
 
     if (limit < 1) {
@@ -1615,6 +1615,23 @@ bool executor::add_stream_options(const rjson::value& stream_specification, sche
     }
 }
 
+std::optional<rjson::value> describe_stream_specification(const schema& schema) {
+    // DynamoDB leaves out StreamSpecification for disabled streams.
+    // It returns StreamEnabled=true even when the stream status is ENABLING
+    // (not yet fully active). We mirror this behavior: enable_requested means
+    // the user asked for streams but CDC is not yet finalized, so we still
+    // report StreamEnabled=true.
+    const auto& opts = schema.cdc_options();
+    if (!opts.enabled() && !opts.enable_requested()) {
+        return std::nullopt;
+    }
+    auto stream_desc = rjson::empty_object();
+    rjson::add(stream_desc, "StreamEnabled", true);
+    stream_view_type mode = cdc_options_to_stream_view_type(opts);
+    rjson::add(stream_desc, "StreamViewType", mode);
+    return stream_desc;
+}
+
 void executor::supplement_table_stream_info(rjson::value& descr, const schema& schema, const service::storage_proxy& sp) {
     // CDC might be enabled despite Streams not being enabled - it's also
     // possible that a vector index enabled CDC. Use cdc_is_not_stream() to
@@ -1622,7 +1639,6 @@ void executor::supplement_table_stream_info(rjson::value& descr, const schema& s
     if (cdc_is_not_stream(schema)) {
         return;
     }
-    auto& opts = schema.cdc_options();
     // Report stream info when:
     //   1. Log table exists (covers both enabled and disabled-but-readable).
     //   2. enable_requested (ENABLING state, log not yet created).
@@ -1634,29 +1650,11 @@ void executor::supplement_table_stream_info(rjson::value& descr, const schema& s
         stream_arn arn(log_schema, cdc::get_base_table(db.real_database(), *log_schema));
         rjson::add(descr, "LatestStreamArn", arn);
         rjson::add(descr, "LatestStreamLabel", rjson::from_string(stream_label(*log_schema)));
-
-        // DynamoDB leaves out StreamSpecification for disabled streams.
-        // A stream being enabled (enable_requested) is reported as enabled,
-        // as in the else-if branch below. The log already exists in this
-        // case if a vector index uses it.
-        if (opts.enabled() || opts.enable_requested()) {
-            auto stream_desc = rjson::empty_object();
-            rjson::add(stream_desc, "StreamEnabled", true);
-            stream_view_type mode = cdc_options_to_stream_view_type(opts);
-            rjson::add(stream_desc, "StreamViewType", mode);
-            rjson::add(descr, "StreamSpecification", std::move(stream_desc));
-        }
-    } else if (opts.enable_requested()) {
-        // DynamoDB returns StreamEnabled=true in StreamSpecification even when
-        // the stream status is ENABLING (not yet fully active). We mirror this
-        // behavior: enable_requested means the user asked for streams but CDC
-        // is not yet finalized, so we still report StreamEnabled=true.
-        auto stream_desc = rjson::empty_object();
-        rjson::add(stream_desc, "StreamEnabled", true);
-
-        stream_view_type mode = cdc_options_to_stream_view_type(opts);
-        rjson::add(stream_desc, "StreamViewType", mode);
-        rjson::add(descr, "StreamSpecification", std::move(stream_desc));
+    } else if (!schema.cdc_options().enable_requested()) {
+        return;
+    }
+    if (auto specification = describe_stream_specification(schema)) {
+        rjson::add(descr, "StreamSpecification", std::move(*specification));
     }
 }
 

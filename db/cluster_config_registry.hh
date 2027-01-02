@@ -88,6 +88,13 @@ inline constexpr std::string_view parquet_page_set_size_in_kb = "parquet_page_se
 inline constexpr std::string_view parquet_min_page_size_in_kb = "parquet_min_page_size_in_kb";
 inline constexpr std::string_view parquet_dictionary_page_size_limit_in_kb = "parquet_dictionary_page_size_limit_in_kb";
 inline constexpr std::string_view parquet_max_streamed_row_group_size_in_kb = "parquet_max_streamed_row_group_size_in_kb";
+inline constexpr std::string_view continuous_backup_enabled = "continuous_backup_enabled";
+inline constexpr std::string_view continuous_backup_retention_seconds = "continuous_backup_retention_seconds";
+inline constexpr std::string_view continuous_backup_location = "continuous_backup_location";
+inline constexpr std::string_view continuous_backup_directory = "continuous_backup_directory";
+inline constexpr std::string_view continuous_backup_sealing_seconds = "continuous_backup_sealing_seconds";
+inline constexpr std::string_view continuous_backup_snapshot_interval_seconds = "continuous_backup_snapshot_interval_seconds";
+inline constexpr std::string_view continuous_backup_max_pending_mb = "continuous_backup_max_pending_mb";
 
 }
 
@@ -158,12 +165,27 @@ struct option {
     // emits the option ahead of the schema and not with the config rows, which a restore may
     // apply late or skip.
     bool schema_prerequisite = false;
+    // When set, the name of a feature declared in gms::feature_service that gates this option
+    // in place of its own CLUSTER_CONFIG_<NAME> feature: for the options of a larger feature,
+    // which are useful only together with it and are never backported alone. An option may
+    // name a feature only if it ships in the same release, and in the same backport, as the
+    // feature, so that every node that advertises the feature knows the option. An option
+    // added later to a feature that has already shipped must leave this empty. The named
+    // feature cannot be deprecated while an option names it.
+    std::string_view feature = "";
+    // Scylla sets this option by itself, for its own use. ALTER CLUSTER refuses it, as if it
+    // isn't registered, and DESCRIBE doesn't show it, so it isn't copied to another cluster
+    // with the rest of the schema.
+    bool internal = false;
 
     constexpr value_type type() const {
         return static_cast<value_type>(default_value.index());
     }
 };
 
+// The registered options, in registration order. DESCRIBE SCHEMA describes the options stored
+// at a scope in this order, one statement for each, and its output must be replayable. So if
+// setting an option requires another one to be set, the other one must be registered first.
 std::span<const option> options();
 // The registered option called `name`, or nullptr. Whether the cluster supports it is the
 // caller's check (is_supported()), not this function's.
@@ -173,7 +195,8 @@ bool supports_scope(const option& opt, scope s);
 // resolved per node (DATACENTER/RACK/NODE) or at CLUSTER scope only.
 bool is_table_oriented(const option& opt);
 // The cluster feature that says every node knows the option called `option_name`:
-// CLUSTER_CONFIG_<NAME>. gms::feature_service advertises one for each registered option.
+// CLUSTER_CONFIG_<NAME>. gms::feature_service advertises one for each registered option
+// that doesn't name a declared feature in option::feature.
 seastar::sstring feature_name(std::string_view option_name);
 // Feature names of options removed from the registry. A feature once enabled on a cluster
 // must stay supported, or a node without it cannot join, so these are advertised forever.
@@ -182,7 +205,7 @@ std::span<const std::string_view> retired_feature_names();
 // config tables and the CQL surface.
 bool enabled(const gms::feature_service& features);
 // True once every node has cluster config and knows `opt`, i.e. the base feature and the
-// option's own feature are both enabled.
+// option's feature (its own, or the one option::feature names) are both enabled.
 bool is_supported(const option& opt, const gms::feature_service& features);
 
 // Defaults of auto_repair_enabled and auto_repair_threshold_in_seconds. Also the defaults of the
@@ -224,7 +247,8 @@ seastar::sstring canonicalize_value(const option& opt, std::string_view value);
 // shipping option covers yet (e.g. node-oriented DATACENTER/RACK/NODE scopes). The injected
 // option's `name` must have static storage duration (e.g. a string literal), since the
 // registry stores it as a view. The option's feature is created and enabled on every shard,
-// so the injected option counts as supported. Clear the injected options when the test is
+// so the injected option counts as supported; for an option with option::feature, that
+// enables the named feature. Clear the injected options when the test is
 // done; the features stay, which is harmless.
 seastar::future<> add_test_only_option_on_all_shards(seastar::sharded<gms::feature_service>& features, option opt);
 seastar::future<> clear_test_only_options_on_all_shards();

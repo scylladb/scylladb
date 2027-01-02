@@ -46,6 +46,30 @@ target_sources(db
     snapshot/backup_task.cc
     snapshot/manifest.cc
     snapshot/cluster_backup.cc
+    pitr/archive_builder.cc
+    pitr/archive_format.cc
+    pitr/archive_reader.cc
+    pitr/archive_storage.cc
+    pitr/archiver.cc
+    pitr/backup_period.cc
+    pitr/base_scheduler.cc
+    pitr/base.cc
+    pitr/base_cut.cc
+    pitr/base_loader.cc
+    pitr/changed_keyspaces.cc
+    pitr/history_uploader.cc
+    pitr/local_keys.cc
+    pitr/pitr.cc
+    pitr/repair.cc
+    pitr/replay.cc
+    pitr/restore.cc
+    pitr/restore_mark.cc
+    pitr/node_object.cc
+    pitr/saved_history.cc
+    pitr/schema_history.cc
+    pitr/schema_text.cc
+    pitr/section_cipher.cc
+    pitr/trim.cc
     rate_limiter.cc
     per_partition_rate_limit_options.cc
     row_cache.cc

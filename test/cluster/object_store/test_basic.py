@@ -425,7 +425,8 @@ async def test_named_endpoints_share_an_address(manager: ScyllaClusterManager, o
 
 async def test_create_keyspace_after_config_update(manager: ScyllaClusterManager, object_storage):
     print('Trying to create a keyspace with an endpoint not configured in object_storage_endpoints should trip storage_manager::is_known_endpoint()')
-    server = await manager.server_add()
+    # test.py configures its S3 server by default.
+    server = await manager.server_add(config={'object_storage_endpoints': []})
     cql = manager.get_cql()
     endpoint = object_storage.address  
     replication_opts = format_tuples({'class': 'NetworkTopologyStrategy',

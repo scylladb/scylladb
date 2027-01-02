@@ -47,6 +47,7 @@ class view_building_worker;
 }
 }
 namespace service {
+class migration_manager;
 class storage_service;
 using restore_repair = seastar::bool_class<class restore_repair_tag>;
 }
@@ -104,6 +105,7 @@ public:
 private:
     sharded<replica::database>& _db;
     sharded<service::storage_service>& _ss;
+    sharded<service::migration_manager>& _mm;
     netw::messaging_service& _messaging;
     sharded<db::view::view_builder>& _view_builder;
     sharded<db::view::view_building_worker>& _view_building_worker;
@@ -124,6 +126,13 @@ private:
             bool_class<struct primary_replica_only_tag> primary_replica_only, bool unlink_sstables, stream_scope scope,
             shared_ptr<stream_progress> progress);
 
+    // For a table with continuous backup, writes to group0 that sstables are loaded into it from now on, or that
+    // this is done.
+    future<> record_load(table_id table_id, bool done);
+    // Calls the function, which loads sstables into the table, and calls record_load() before and after it:
+    // the new data isn't in the commitlog, so it isn't backed up until the next snapshot.
+    future<> load_and_record(table_id table_id, noncopyable_function<future<>()> load);
+
     // Downloads the sstables from the object store and streams them with load_and_stream()
     // on every shard, reporting through the progress. Called on the shard that owns the task.
     future<> download_and_stream(download_progress& progress, const db::snapshot_dc_location& location, ::table_id table_id,
@@ -140,6 +149,7 @@ private:
 public:
     sstables_loader(sharded<replica::database>& db,
             sharded<service::storage_service>& ss,
+            sharded<service::migration_manager>& mm,
             netw::messaging_service& messaging,
             sharded<db::view::view_builder>& vb,
             sharded<db::view::view_building_worker>& vbw,

@@ -29,6 +29,7 @@
 #include "utils/overloaded_functor.hh"
 #include "utils/div_ceil.hh"
 #include "db/config.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
 #include "locator/abstract_replication_strategy.hh"
@@ -218,6 +219,11 @@ auto_repair_settings resolve_auto_repair_settings(const replica::database& db, c
     namespace opt = db::cluster_config_registry::option_name;
     auto enabled = cluster_config_manager.resolve_boolean_config_no_default(opt::auto_repair_enabled, table)
             .value_or(db.get_config().auto_repair_enabled_default());
+    // Repairing a table before all its data was restored is a waste, and the
+    // restore itself repairs it at the end.
+    if (const auto t = enabled ? db.get_tables_metadata().get_table_if_exists(table) : nullptr; t && db::pitr::is_being_restored(*t->schema())) {
+        enabled = false;
+    }
     auto threshold = cluster_config_manager.resolve_integer_config_no_default(opt::auto_repair_threshold_in_seconds, table)
             .value_or(db.get_config().auto_repair_threshold_default_in_seconds());
     auto_repair_settings settings{

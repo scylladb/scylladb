@@ -20,6 +20,9 @@
 #include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
+#include "db/pitr/backup_period.hh"
+#include "db/pitr/local_keys.hh"
+#include "db/pitr/pitr.hh"
 #include "db/schema_tables.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
@@ -191,9 +194,36 @@ void alter_cluster_config_statement::validate(query_processor& qp, const service
     validate_scope_target_exists(qp, _scope, _dc_name, _rack_name, _node_uuid);
 }
 
+bool alter_cluster_config_statement::needs_guard(query_processor&, service::query_state&) const {
+    // For this option, execute() first does something long, and then takes the
+    // guard itself.
+    return _config_name != db::cluster_config_registry::option_name::continuous_backup_location;
+}
+
+future<::shared_ptr<messages::result_message>> alter_cluster_config_statement::execute(query_processor& qp, service::query_state& state,
+        const query_options& options, std::optional<service::group0_guard> guard) const {
+    if (guard || needs_guard(qp, state)) {
+        co_return co_await schema_altering_statement::execute(qp, state, options, std::move(guard));
+    }
+    if (this_shard_id() != 0) {
+        // Only shard 0 can take the guard, so go there before the upload.
+        co_return qp.bounce_to_shard(0, std::move(const_cast<query_options&>(options).take_cached_pk_function_calls()), false);
+    }
+    const auto warning = co_await db::pitr::upload_to_old_location(qp, _value);
+    auto statement = ::make_shared<alter_cluster_config_statement>(*this);
+    auto result = co_await qp.execute_with_guard([&qp, statement] (service::query_state& state, ::shared_ptr<cql_statement>, const query_options& options,
+            std::optional<service::group0_guard> guard) {
+        return statement->schema_altering_statement::execute(qp, state, options, std::move(guard));
+    }, statement, state, options);
+    if (warning) {
+        result->add_warning(*warning);
+    }
+    co_return result;
+}
+
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_warnings_vec>>
 alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, service::query_state& state, const query_options&, service::group0_batch& mc) const {
-    validate_cluster_option(qp, _scope, _config_name, _value);
+    const auto& option = validate_cluster_option(qp, _scope, _config_name, _value);
     validate_scope_target_exists(qp, _scope, _dc_name, _rack_name, _node_uuid);
     if (_config_name == "object_storage_endpoints" && _value) {
         // A committed change reaches db::config in a refresh pass that runs after the group0
@@ -202,15 +232,39 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
         validate_object_storage_endpoints_update(qp, *_value);
     }
 
-    mc.add_mutations(co_await make_mutations(qp, state, mc.write_timestamp()));
+    cql3::cql_warnings_vec warnings;
+    if (option.name == db::cluster_config_registry::option_name::continuous_backup_enabled
+            && _value && db::cluster_config_registry::canonicalize_value(option, *_value) == "true") {
+        co_await db::pitr::check_location_for_enabling(qp);
+        if (auto warning = db::pitr::skipped_tables_warning(qp.db())) {
+            warnings.push_back(std::move(*warning));
+        }
+        if (auto warning = co_await db::pitr::local_keys_warning(qp)) {
+            warnings.push_back(std::move(*warning));
+        }
+    } else if (option.name == db::cluster_config_registry::option_name::continuous_backup_location) {
+        co_await db::pitr::check_new_location(qp, _value);
+    } else if (option.name == "object_storage_endpoints") {
+        co_await db::pitr::check_new_endpoints(qp, _value);
+    }
 
-    co_return std::make_tuple(::shared_ptr<event_t>(nullptr), cql3::cql_warnings_vec{});
+    auto mutations = co_await make_mutations(qp, state, mc.write_timestamp());
+    if (option.name == db::cluster_config_registry::option_name::continuous_backup_location && _value) {
+        co_await db::pitr::create_directory(qp, mutations, mc.write_timestamp());
+    }
+    if (option.name == db::cluster_config_registry::option_name::continuous_backup_enabled) {
+        const auto value = _value.transform([&] (const sstring& v) { return db::cluster_config_registry::canonicalize_value(option, v) == "true"; });
+        co_await db::pitr::record_alter_cluster(qp, value, mutations, mc.write_timestamp());
+    }
+    mc.add_mutations(std::move(mutations));
+
+    co_return std::make_tuple(::shared_ptr<event_t>(nullptr), std::move(warnings));
 }
 
 const db::cluster_config_registry::option&
 alter_cluster_config_statement::validate_option(scope s, std::string_view config_name, const std::optional<sstring>& value) {
     const auto* option = db::cluster_config_registry::find(config_name);
-    if (!option) {
+    if (!option || option->internal) {
         throw exceptions::invalid_request_exception(format("Unknown cluster config option '{}'", config_name));
     }
     if (!db::cluster_config_registry::supports_scope(*option, registry_scope(s))) {

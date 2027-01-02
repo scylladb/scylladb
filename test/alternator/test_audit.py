@@ -581,6 +581,15 @@ def test_audit_ddl_operations(dynamodb, cql, alternator_audit_enabled):
         # DeleteTable
         client.delete_table(TableName=table_name)
         expected.append(("DDL", "", False, ks_name, table_name, ["DeleteTable", table_name]))
+        # RestoreTableToPointInTime and RestoreTableFromBackup. The deleted table
+        # had no backup, which is an error.
+        with pytest.raises(ClientError, match="TableNotFoundException"):
+            client.restore_table_to_point_in_time(SourceTableName=table_name, TargetTableName=table_name, UseLatestRestorableTime=True)
+        expected.append(("DDL", "", True, ks_name, table_name, ["RestoreTableToPointInTime", table_name]))
+        backup_arn = f"{table_arn}/backup/01798364042406-00000000"
+        with pytest.raises(ClientError, match="BackupNotFoundException"):
+            client.restore_table_from_backup(BackupArn=backup_arn, TargetTableName=table_name)
+        expected.append(("DDL", "", True, ks_name, table_name, ["RestoreTableFromBackup", backup_arn]))
         # ImportTable. It creates no table yet; if it does,
         # delete_table_afterwards() above deletes it.
         client.import_table(
@@ -601,9 +610,10 @@ def test_audit_ddl_operations(dynamodb, cql, alternator_audit_enabled):
 
 # Test auditing of QUERY table-level operations: DescribeTable, ListTagsOfResource,
 # DescribeTimeToLive, DescribeContinuousBackups, ExportTableToPointInTime, DescribeExport,
-# ListExports, ListTables, DescribeEndpoints.
-# ListTables and DescribeEndpoints have empty keyspace/table.
-# Produces 9 audit entries.
+# ListExports, ListBackups, DescribeBackup, ListTables, DescribeEndpoints.
+# ListTables and DescribeEndpoints have empty keyspace/table, and so does
+# ListBackups without a TableName.
+# Produces 12 audit entries.
 def test_audit_query_table_operations(dynamodb, cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
@@ -642,6 +652,16 @@ def test_audit_query_table_operations(dynamodb, cql, alternator_audit_enabled):
         # ListExports (the table it is filtered by)
         client.list_exports(TableArn=table_arn)
         expected.append(("QUERY", "", False, ks_name, table.name, ["ListExports", table_arn]))
+        # ListBackups, with and without a table
+        client.list_backups(TableName=table.name)
+        expected.append(("QUERY", "", False, ks_name, table.name, ["ListBackups", table.name]))
+        client.list_backups()
+        expected.append(("QUERY", "", False, "", "", ["ListBackups"]))
+        # DescribeBackup. There is no such backup, which is an error.
+        backup_arn = f'{table_arn}/backup/01798364042406-00000000'
+        with pytest.raises(ClientError, match='BackupNotFoundException'):
+            client.describe_backup(BackupArn=backup_arn)
+        expected.append(("QUERY", "", True, ks_name, table.name, ["DescribeBackup", backup_arn]))
         # ListTables (empty keyspace)
         client.list_tables()
         expected.append(("QUERY", "", False, "", "", ["ListTables"]))

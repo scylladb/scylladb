@@ -27,6 +27,7 @@
 #include "alternator/attribute_path.hh"
 #include "alternator/stats.hh"
 #include "alternator/executor_util.hh"
+#include "locator/abstract_replication_strategy_fwd.hh"
 
 #include "utils/rjson.hh"
 #include "utils/updateable_value.hh"
@@ -34,6 +35,10 @@
 #include "tracing/trace_state.hh"
 #include "cdc/cdc_options.hh"
 
+
+namespace db::pitr {
+    struct restore;
+}
 
 namespace db {
     class system_distributed_keyspace;
@@ -187,6 +192,11 @@ public:
     future<request_return_type> get_shard_iterator(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> get_records(client_state& client_state, tracing::trace_state_ptr, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> describe_continuous_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> update_continuous_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> list_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> describe_backup(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> restore_table_from_backup(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> restore_table_to_point_in_time(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> export_table_to_point_in_time(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> describe_export(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> list_exports(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
@@ -212,6 +222,14 @@ private:
                      std::optional<db::consistency_level> cl = std::nullopt,
                      std::optional<audit::audit_table_set> alternator_batch_tables = std::nullopt);
 
+    // Restores one table into another, for RestoreTableToPointInTime and for
+    // RestoreTableFromBackup. The caller checks the permissions.
+    struct restore_params;
+    future<request_return_type> restore_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, const rjson::value& request, restore_params params);
+    // The restore that is filling this table, if there is one.
+    future<std::optional<db::pitr::restore>> find_running_restore(const schema& schema);
+    // As fill_table_description(), for the table as it is now.
+    future<std::variant<rjson::value, api_error>> describe_existing_table(schema_ptr schema, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit);
     future<std::variant<rjson::value, api_error>> fill_table_description(schema_ptr schema, table_status tbl_status, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit);
     // Creates the table which `validated` describes. Must run on shard 0, because it takes
     // the group0 guard and announces the new table.
@@ -236,13 +254,29 @@ public:
     static void supplement_table_stream_info(rjson::value& descr, const schema& schema, const service::storage_proxy& sp);
 };
 
+// The keyspace for a new table: each Alternator table has its own keyspace.
+// Throws an api_error if the configuration of the cluster doesn't allow such a
+// table. Without `replication`, it has the default replication.
+lw_shared_ptr<data_dictionary::keyspace_metadata> make_keyspace_for_new_table(service::storage_proxy& proxy, gms::gossiper& gossiper,
+        const std::string& keyspace_name, const std::string& table_name, const std::map<sstring, sstring>& tags_map, db::tablets_mode_t::mode tablets_mode,
+        bool has_views, bool has_vector_indexes, api::timestamp_type ts, const locator::replication_strategy_config_options* replication = nullptr);
+
 create_table_params validate_create_table_request(const rjson::value& request, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode, const char* caller);
 
 // The ARN of a table, also for one which is not created yet.
 rjson::value generate_arn_for_table(std::string_view keyspace_name, std::string_view table_name);
 
+// Read the provisioned RCU and WCU stored in a table's or a view's tags.
+// Returns nullopt when nothing is stored - the table is in PAY_PER_REQUEST
+// mode, or it predates Alternator storing these tags.
+std::optional<std::pair<int, int>> get_provisioned_throughput(const std::map<sstring, sstring>* tags_ptr);
+
+// The StreamSpecification of a table, or nullopt if it has no enabled stream.
+std::optional<rjson::value> describe_stream_specification(const schema& schema);
+
 // returns table creation time in seconds since epoch for `db_clock`
 double get_table_creation_time(const schema &schema);
+void set_table_creation_time(std::map<sstring, sstring>& tags_map, db_clock::time_point creation_time);
 
 // result of parsing ARN (Amazon Resource Name)
 // ARN format is `arn:<partition>:<service>:<region>:<account-id>:<resource-type>/<resource-id>/<postfix>`

@@ -31,6 +31,7 @@
 #include "schema/schema_fwd.hh"
 #include "types/types.hh"
 #include "auth/permission.hh"
+#include "mutation/timestamp.hh"
 #include "alternator/stats.hh"
 #include "alternator/attribute_path.hh"
 #include "audit/audit_info.hh"
@@ -41,8 +42,10 @@ class index_metadata;
 
 namespace query { class partition_slice; class result; }
 namespace cql3::selection { class selection; }
-namespace data_dictionary { class database; }
-namespace service { class storage_proxy; class client_state; }
+namespace auth { class service; }
+namespace data_dictionary { class database; class table; }
+namespace replica { class database; class table; }
+namespace service { class storage_proxy; class client_state; class group0_batch; class migration_manager; }
 
 namespace alternator {
 class api_error;
@@ -92,18 +95,25 @@ std::optional<std::string> find_table_name(const rjson::value& request);
 /// does this, with the appropriate validation and api_error in case the table
 /// name is missing, invalid or the table doesn't exist. If everything is
 /// successful, it returns the table's schema.
-schema_ptr get_table(service::storage_proxy& proxy, const rjson::value& request);
+/// As in DynamoDB, a table that is being restored doesn't exist yet for any
+/// request, except for the few that ask for it with allow_restoring::yes.
+using allow_restoring = bool_class<struct allow_restoring_tag>;
+schema_ptr get_table(service::storage_proxy& proxy, const rjson::value& request, allow_restoring allow = allow_restoring::no);
 
 /// This find_table() variant is like get_table() excepts that it returns a
 /// nullptr instead of throwing if the request does not mention a TableName.
 /// In other cases of errors (i.e., a table is mentioned but doesn't exist)
 /// this function throws too.
-schema_ptr find_table(service::storage_proxy& proxy, const rjson::value& request);
+schema_ptr find_table(service::storage_proxy& proxy, const rjson::value& request, allow_restoring allow = allow_restoring::no);
 
 /// This find_table() variant is like the previous one except that it takes
 /// the table name directly instead of a request object. It is used in cases
 /// where we already have the table name extracted from the request.
-schema_ptr find_table(service::storage_proxy& proxy, std::string_view table_name);
+schema_ptr find_table(service::storage_proxy& proxy, std::string_view table_name, allow_restoring allow = allow_restoring::no);
+
+/// Throws api_error::resource_not_found if the table is being restored. The
+/// functions above already check this.
+void check_not_being_restored(const replica::table& table);
 
 // We would have liked to support table names up to 255 bytes, like DynamoDB.
 // But Scylla creates a directory whose name is the table's name plus 33
@@ -150,6 +160,17 @@ void validate_cdc_log_name_length(std::string_view table_name);
 /// This just checks if the name begins in executor::KEYSPACE_NAME_PREFIX,
 /// a prefix that all keyspaces created by Alternator's CreateTable use.
 bool is_alternator_keyspace(std::string_view ks_name);
+
+/// Waits until all the live nodes know the current schema. See executor.cc.
+future<> wait_for_schema_agreement_after_ddl(service::migration_manager& mm, const replica::database& db);
+
+/// A write timestamp in the format of DynamoDB's times: seconds since the epoch.
+/// Rounded down to milliseconds, like the times that DynamoDB returns.
+double seconds_since_epoch(api::timestamp_type timestamp);
+
+/// Adds to `mc` the mutations that drop an Alternator table, its indexes and
+/// its keyspace, and revoke all the permissions on them.
+future<> drop_table(service::storage_proxy& proxy, const auth::service& auth, const data_dictionary::table& table, service::group0_batch& mc);
 
 /// Wraps db::get_tags_of_table() and throws api_error::validation if the
 /// table is missing the tags extension.
@@ -268,7 +289,7 @@ schema_ptr try_get_internal_table(const data_dictionary::database& db, std::stri
 /// get_table_from_batch_request() is used by batch write/read operations to
 /// look up the schema for a table named in a batch request, by the JSON member
 /// name (which is the table name in a BatchWriteItem or BatchGetItem request).
-schema_ptr get_table_from_batch_request(const service::storage_proxy& proxy, const rjson::value::ConstMemberIterator& batch_request);
+schema_ptr get_table_from_batch_request(service::storage_proxy& proxy, const rjson::value::ConstMemberIterator& batch_request);
 
 /// Returns (or lazily creates) the per-table stats object for the given schema.
 /// If the table has been deleted, returns a temporary stats object.

@@ -14,14 +14,18 @@
 
 #include <unordered_map>
 #include <optional>
+#include <set>
 #include <vector>
 
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/util/bool_class.hh>
 #include <seastar/core/future.hh>
 #include "replica/database_fwd.hh"
 #include "tasks/task_manager.hh"
 #include "sstables/types.hh"
+#include "db/snapshot_types.hh"
+#include "utils/scoped_item_list.hh"
 #include <seastar/core/gate.hh>
 #include <seastar/core/rwlock.hh>
 #include <seastar/core/condition-variable.hh>
@@ -157,6 +161,12 @@ public:
     // rows. A backup of the tag stays.
     future<tasks::task_id> clear_cluster_snapshot(sstring tag);
 
+    // Waits until a task that start_global_backup() or clear_cluster_snapshot()
+    // started ends. Fails if the task failed. If `as` is aborted, aborts the
+    // task and fails, without waiting until the task ends. Must be called on
+    // shard 0.
+    future<> wait_for_task(tasks::task_id id, abort_source& as);
+
     future<std::vector<db::snapshot::backup_location_info>>
     list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring>, sstring tag);
 
@@ -197,6 +207,19 @@ private:
     std::vector<expiration_info> _expiration_queue;
     future<> _delete_expired_snapshots = make_ready_future<>();
 
+    // The running calls of backup_sstables(), on shard 0.
+    struct sstables_backup {
+        // Not set if a coordinator of an older version sent the request.
+        std::optional<backup_run_id> run_id;
+        abort_source as;
+    };
+    utils::scoped_item_list<sstables_backup> _sstables_backups;
+    // The snapshots, tables and locations that backup_sstables() uploads now.
+    // A second upload of the same files waits until the first one ends.
+    std::set<std::string> _uploading;
+    condition_variable _upload_ended;
+    bool _stopping = false;
+
     future<> check_snapshot_not_exist(sstring ks_name, sstring name, std::optional<std::vector<sstring>> filter = {});
 
     // Resolve a user-provided table name that may be a logical index name
@@ -226,7 +249,9 @@ private:
             const snapshot_options& opts, reject_committed_snapshot reject_committed);
 
     future<> delete_expired_snapshots();
-    future<> backup_sstables(table_id, std::string, snapshot_dc_location, dht::token, dht::token, utils::chunked_vector<sstables::sstable_id>, bool);
+    future<> backup_sstables(table_id, std::string, snapshot_dc_location, dht::token, dht::token, utils::chunked_vector<sstables::sstable_id>, bool, std::optional<backup_run_id>);
+    // Aborts each backup_sstables() of the backup `run_id`. Does not wait for its end.
+    future<> stop_sstables_backups(backup_run_id run_id);
 };
 
 }

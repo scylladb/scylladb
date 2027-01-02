@@ -20,7 +20,9 @@
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
 #include "utils/UUID.hh"
+#include "utils/observable.hh"
 #include "mutation/timestamp.hh"
+#include "schema/schema_fwd.hh"
 #include "gc_clock.hh"
 #include "service/raft/group0_state_machine.hh"
 #include "service/maintenance_mode.hh"
@@ -97,6 +99,15 @@ public:
     {}
 };
 
+// See raft_group0_client::observe_table_changes().
+struct table_change {
+    // Null for a snapshot, in which anything may have changed.
+    table_id table;
+    const partition_key* key = nullptr;
+    // False just before it is written.
+    bool applied;
+};
+
 // Singleton that exists only on shard zero. Used to post commands to group zero
 class raft_group0_client {
     service::raft_group_registry& _raft_gr;
@@ -115,6 +126,8 @@ class raft_group0_client {
 
     maintenance_mode_enabled _maintenance_mode;
 
+    utils::observable<table_change> _table_changed;
+
     template <typename Command>
     void validate_change(const Command& change) {}
     template<typename Command>
@@ -124,6 +137,13 @@ class raft_group0_client {
 public:
     raft_group0_client(service::raft_group_registry&, gms::gossiper&,
                        db::system_keyspace&, locator::shared_token_metadata&, maintenance_mode_enabled);
+
+    // Calls `callback` when this node applies group 0 commands that write to a
+    // partition of a table, or a snapshot. Each time it is called twice: before
+    // anything is written, and when everything was written and the state that is
+    // kept in memory, such as the schema, was updated.
+    utils::observer<table_change> observe_table_changes(std::function<void(table_change)> callback);
+    void notify_table_changed(table_change change) const;
 
     future<> add_entry(group0_command group0_cmd, group0_guard guard, seastar::abort_source& as, std::optional<raft_timeout> timeout = std::nullopt);
 
@@ -183,7 +203,7 @@ public:
     // a raft read_barrier on group 0, ensuring they have applied all committed
     // entries. Failures are best-effort: logged but not propagated.
     // The call doesn't perform local read barrier.
-    future<> send_group0_read_barrier_to_live_members();
+    future<> send_group0_read_barrier_to_live_members() const;
 };
 
 using mutations_generator = coroutine::experimental::generator<mutation>;

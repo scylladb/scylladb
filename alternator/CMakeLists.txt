@@ -19,6 +19,8 @@ target_sources(alternator
     streams.cc
     consumed_capacity.cc
     ttl.cc
+    backups.cc
+    continuous_backups.cc
     parsed_expression_cache.cc
     http_compression.cc
     export.cc

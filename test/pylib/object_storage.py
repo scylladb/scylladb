@@ -6,7 +6,7 @@
 
 """Reusable object-storage helpers for S3 and GCS test fixtures.
 
-Classes, factory functions, and shared pytest fixtures used by
+Classes and factory functions used by the fixtures of
 test/cluster/object_store/ and test/cqlpy/ tests.
 """
 
@@ -26,7 +26,6 @@ from types import SimpleNamespace
 from typing import Literal
 
 import boto3
-import pytest
 import requests
 
 from test.pylib.dockerized_service import DockerizedServer
@@ -535,19 +534,3 @@ def create_gs_server(log_dir):
     if endpoint is not None and bucket is not None:
         return GSFront(endpoint, bucket, credentials_file)
     return GSServerImpl(log_dir)
-
-
-@pytest.fixture(scope="function")
-async def s3_server(request, pytestconfig, tmpdir, suite_log_dir):
-    server = create_s3_server(pytestconfig, tmpdir, suite_log_dir)
-    await server.start()
-    bucket_created = False
-    try:
-        server.create_test_bucket(request.node.name)
-        bucket_created = True
-        yield server
-    finally:
-        if bucket_created:
-            server.destroy_test_bucket()
-        await server.stop()
-

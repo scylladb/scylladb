@@ -103,7 +103,7 @@ auto read_variant_commitlog_entry(const fragmented_temporary_buffer& buffer) {
 auto read_mutation_commitlog_entry(const fragmented_temporary_buffer& buffer) {
     auto in = seastar::fragmented_memory_input_stream(fragmented_temporary_buffer::view(buffer).begin(), buffer.size_bytes());
     auto e = ser::deserialize(in, std::type_identity<mutation_entry>());
-    return commitlog_entry{.item = mutation_entry(e.mapping(), frozen_mutation(e.mutation()))};
+    return commitlog_entry{.item = std::move(e)};
 }
 } // namespace
 

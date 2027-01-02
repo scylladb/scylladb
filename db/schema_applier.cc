@@ -37,6 +37,7 @@
 #include "replica/tablets.hh"
 #include "sstables/sstables_manager.hh"
 #include "db/config.hh"
+#include "db/pitr/restore_mark.hh"
 #include "lang/manager.hh"
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
@@ -1038,6 +1039,12 @@ future<> schema_applier::open_table_storage() {
     });
 }
 
+// Whether to take a snapshot of a dropped table, if auto_snapshot is enabled.
+static bool may_have_snapshot(const schema& dropped_table) {
+    // There is no reason to keep a partial copy of another table.
+    return !db::pitr::is_being_restored(dropped_table);
+}
+
 void schema_applier::commit_tables_and_views() {
     auto& sharded_db = _proxy.local().get_db();
     auto& db = sharded_db.local();
@@ -1052,7 +1059,7 @@ void schema_applier::commit_tables_and_views() {
     }
     for (auto& dropped_table : tables.dropped) {
         auto s = dropped_table.get();
-        replica::database::drop_table(sharded_db, s->ks_name(), s->cf_name(), true, diff.table_shards[s->id()]);
+        replica::database::drop_table(sharded_db, s->ks_name(), s->cf_name(), may_have_snapshot(*s), diff.table_shards[s->id()]);
     }
     for (auto& dropped_cdc : cdc.dropped) {
         auto s = dropped_cdc.get();
@@ -1178,7 +1185,7 @@ future<> schema_applier::finalize_tables_and_views() {
     for (auto& dropped_table : diff.tables_and_views.local().tables.dropped) {
         auto s = dropped_table.get();
         co_await _ss.local().on_cleanup_for_drop_table(s->id());
-        co_await replica::database::cleanup_drop_table_on_all_shards(sharded_db, _sys_ks, true, diff.table_shards[s->id()]);
+        co_await replica::database::cleanup_drop_table_on_all_shards(sharded_db, _sys_ks, may_have_snapshot(*s), diff.table_shards[s->id()]);
     }
     for (auto& dropped_cdc : diff.tables_and_views.local().cdc.dropped) {
         auto s = dropped_cdc.get();

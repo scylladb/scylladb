@@ -42,7 +42,7 @@ public:
 
     memory_data_sink_buffers() = default;
 
-    memory_data_sink_buffers(memory_data_sink_buffers&& other)
+    memory_data_sink_buffers(memory_data_sink_buffers&& other) noexcept
             : _bufs(std::move(other._bufs))
             , _size(std::exchange(other._size, 0))
     {

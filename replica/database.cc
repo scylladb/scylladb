@@ -60,6 +60,7 @@
 #include "service/migration_listener.hh"
 #include "cell_locking.hh"
 #include "view_info.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/schema_tables.hh"
 #include "compaction/compaction_manager.hh"
 #include "gms/feature_service.hh"
@@ -2773,6 +2774,15 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
     // so it knows when new writes start being sent to a new view.
     auto op = cf.write_in_progress();
 
+    // A node that doesn't know yet that the restore of this table ended may
+    // still send it writes of the restore. Now that users write to the table,
+    // such an old write could bring back to life what they deleted, if the
+    // tombstone was already purged.
+    if (s->version() != cf.schema()->version() && !cf.is_being_restored() && db::pitr::is_being_restored(*s)) [[unlikely]] {
+        co_await coroutine::return_exception(std::runtime_error(fmt::format("refused a late write of a restore to {}.{}, which was already restored",
+                s->ks_name(), s->cf_name())));
+    }
+
     db::large_data_violation_type violations = db::large_data_violation_type::none;
     row_locker::lock_holder lock;
     if (!cf.views().empty()) {
@@ -2799,7 +2809,7 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
     // frames.
     db::rp_handle h;
     auto cl = cf.commitlog();
-    if (cl != nullptr && cf.durable_writes() && !cf.uses_logstor()) {
+    if (cl != nullptr && cf.needs_commitlog(*s)) {
         std::exception_ptr ex;
         try {
             commitlog_mutation_entry_writer cew(s, m, sync);
@@ -2820,6 +2830,11 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
             co_await coroutine::exception(std::move(ex));
         }
     }
+    co_await utils::get_local_injector().inject("database_apply_after_commitlog", [&s] (auto& handler) -> future<> {
+        if (s->cf_name() == handler.get("cf_name")) {
+            co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes{5});
+        }
+    });
     auto f = co_await coroutine::as_future(
         this->apply_in_memory(m, s, std::move(h), timeout, std::move(guardrails), &violations));
     if (f.failed()) {
@@ -3467,7 +3482,13 @@ future<> database::snapshot_table_on_all_shards(sharded<database>& sharded_db, t
     if (!opts.skip_flush) {
         co_await flush_table_on_all_shards(sharded_db, uuid);
     }
-    auto table_shards = co_await get_table_on_all_shards(sharded_db, uuid);
+    // The table can be dropped by now, for example during the flush above. The
+    // caller may want to handle this, so throw no_such_column_family. Don't use
+    // get_table_on_all_shards(), where a missing table is an internal error.
+    global_table_ptr table_shards;
+    co_await sharded_db.invoke_on_all([&] (database& db) {
+        table_shards.assign(db, uuid);
+    });
     co_await snapshot_table_on_all_shards(sharded_db, table_shards, tag, opts, ssc);
 }
 

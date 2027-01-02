@@ -94,6 +94,24 @@ public:
     static api_error table_not_found(std::string msg) {
         return api_error("TableNotFoundException", std::move(msg));
     }
+    static api_error table_already_exists(std::string msg) {
+        return api_error("TableAlreadyExistsException", std::move(msg));
+    }
+    static api_error table_in_use(std::string msg) {
+        return api_error("TableInUseException", std::move(msg));
+    }
+    static api_error invalid_restore_time(std::string msg) {
+        return api_error("InvalidRestoreTimeException", std::move(msg));
+    }
+    static api_error point_in_time_recovery_unavailable(std::string msg) {
+        return api_error("PointInTimeRecoveryUnavailableException", std::move(msg));
+    }
+    static api_error backup_not_found(std::string msg) {
+        return api_error("BackupNotFoundException", std::move(msg));
+    }
+    static api_error continuous_backups_unavailable(std::string msg) {
+        return api_error("ContinuousBackupsUnavailableException", std::move(msg));
+    }
     static api_error limit_exceeded(std::string msg) {
         return api_error("LimitExceededException", std::move(msg));
     }

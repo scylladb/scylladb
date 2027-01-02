@@ -4,10 +4,12 @@
 
 # Tests for the CREATE TABLE statement
 
+import time
+
 import pytest
 
 from cassandra.protocol import ConfigurationException, InvalidRequest
-from .util import unique_name
+from .util import new_test_table, unique_name
 
 def test_prepared_create_table_options_validated(cql, test_keyspace):
     """
@@ -43,3 +45,15 @@ def test_prepared_create_table_after_keyspace_dropped(cql):
     # Scylla and Cassandra word the error message differently.
     with pytest.raises(InvalidRequest, match=f"Can't find a keyspace {keyspace}|Keyspace '{keyspace}' doesn't exist"):
         cql.execute(create_table)
+
+# The "clock" fixture moves the server's clock forward only until the end of the
+# test. But the timestamps of schema changes never go back, so they must not
+# follow this clock. Otherwise, they would be in the future also in the tests
+# that run later on the same server.
+def test_create_table_timestamp_ignores_test_clock(cql, test_keyspace, scylla_only, clock):
+    clock.jump(1000)
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY') as table:
+        name = table.split('.')[1]
+        created = cql.execute(f"SELECT writetime(id) FROM system_schema.tables WHERE keyspace_name = '{test_keyspace}' AND table_name = '{name}'").one()[0]
+        # The margin is for a difference between the client's and server's clocks.
+        assert created / 1e6 < time.time() + 100

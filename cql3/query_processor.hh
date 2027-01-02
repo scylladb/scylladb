@@ -652,6 +652,10 @@ private:
     execute_maybe_with_guard(service::query_state& query_state, ::shared_ptr<cql_statement> statement, const query_options& options,
         future<::shared_ptr<cql_transport::messages::result_message>>(query_processor::*fn)(service::query_state&, ::shared_ptr<cql_statement>, const query_options&, std::optional<service::group0_guard>, Args...), Args... args);
 
+public:
+    // Runs `fn` with a group0 guard, on shard 0, and runs it again if there was
+    // a concurrent change of group0. For a statement whose needs_guard() is
+    // true this is done before its execute().
     future<::shared_ptr<cql_transport::messages::result_message>> execute_with_guard(
         std::function<future<::shared_ptr<cql_transport::messages::result_message>>(service::query_state&, ::shared_ptr<cql_statement>, const query_options&, std::optional<service::group0_guard>)> fn,
         ::shared_ptr<cql_statement> statement, service::query_state& query_state, const query_options& options);

@@ -586,6 +586,7 @@ private:
     bool _readonly;
     bool _dropped = false;
     bool _durable_writes;
+    bool _being_restored = false;
     sstables::sstables_manager& _sstables_manager;
     secondary_index::secondary_index_manager _index_manager;
     bool _compaction_disabled_by_user = false;
@@ -1400,6 +1401,22 @@ public:
 
     void set_durable_writes(bool dw) {
         _durable_writes = dw;
+    }
+
+    // Whether a point-in-time restore is filling this table. See
+    // db/pitr/restore_mark.hh.
+    bool is_being_restored() const noexcept {
+        return _being_restored;
+    }
+
+    // Whether a write with the given schema should be written to the commitlog.
+    // While a point-in-time restore fills the table, its writes are not: the
+    // restore flushes the table before it ends, and if a node restarts before
+    // that, the restore writes again what the node lost. A write with another
+    // schema version may be from a user, sent by a node that already knows that
+    // the restore ended, so it must be durable.
+    bool needs_commitlog(const class schema& s) const {
+        return _durable_writes && !uses_logstor() && !(_being_restored && s.version() == _schema->version());
     }
 
     void set_global_cache_hit_rate(cache_temperature rate) {

@@ -26,6 +26,7 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/future-util.hh>
 #include <seastar/core/do_with.hh>
 #include <seastar/core/metrics_api.hh>
@@ -34,6 +35,7 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/file.hh>
 #include <seastar/core/byteorder.hh>
 
 #include "utils/assert.hh"
@@ -3752,6 +3754,76 @@ SEASTAR_TEST_CASE(test_commitlog_last_written_position) {
     });
 }
 
+// cut_position() separates the entries added before it from those added after it,
+// also before anything was added in this run. After never_reuse_ids(), this is so
+// also after a restart with a clock that was set back.
+SEASTAR_TEST_CASE(test_commitlog_cut_position) {
+    tmpdir tmp;
+    commitlog::config cfg;
+    cfg.metrics_category_name = "commitlog";
+    cfg.commit_log_location = tmp.path().string();
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.base_segment_id = 1000;
+    auto add = [] (commitlog& log) {
+        return log.add_mutation(make_table_id(), 1, db::commitlog::force_sync::no, [] (db::commitlog::output& dst) {
+            dst.write("a", 1);
+        });
+    };
+    // Runs f in a new run of the commitlog, that begins with no segment files.
+    auto run = [&] (noncopyable_function<future<> (commitlog&)> f) -> future<> {
+        auto log = co_await commitlog::create_commitlog(cfg);
+        std::exception_ptr ex;
+        try {
+            co_await f(log);
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        co_await log.shutdown();
+        co_await log.clear();
+        if (ex) {
+            std::rethrow_exception(ex);
+        }
+    };
+    replay_position last;
+    co_await run([&] (commitlog& log) -> future<> {
+        const auto first_cut = log.cut_position();
+        BOOST_CHECK_EQUAL(first_cut.shard_id(), this_shard_id());
+        auto h1 = co_await add(log);
+        BOOST_CHECK_GT(h1.rp(), first_cut);
+        co_await log.force_new_active_segment();
+        auto h2 = co_await add(log);
+        const auto cut = log.cut_position();
+        BOOST_CHECK_LE(h2.rp(), cut);
+        auto h3 = co_await add(log);
+        BOOST_CHECK_GT(h3.rp(), cut);
+        last = h3.rp();
+    });
+    // The clock was set back.
+    cfg.base_segment_id = 10;
+    // The number of segments that each run creates after never_reuse_ids(). They
+    // must not be reused either, also when there are many of them.
+    bool reserved = false;
+    for (int segments : {0, 3, 150, 0}) {
+        co_await run([&] (commitlog& log) -> future<> {
+            if (std::exchange(reserved, true)) {
+                BOOST_CHECK_GT(log.cut_position(), last);
+            }
+            co_await log.never_reuse_ids();
+            // Calling it again changes nothing.
+            co_await log.never_reuse_ids();
+            for (int i = 0; i <= segments; ++i) {
+                const auto cut = log.cut_position();
+                auto h = co_await add(log);
+                BOOST_CHECK_GT(h.rp(), cut);
+                last = h.rp();
+                co_await log.force_new_active_segment();
+            }
+            // Only one file is left for each shard.
+            BOOST_CHECK_EQUAL(std::ranges::distance(std::filesystem::directory_iterator(std::string(log.archive_directory()))), 1);
+        });
+    }
+}
+
 // An entry spread over several segments reports the position of its first fragment,
 // while last_written_position() is in the segment of its last one, so that everything
 // the entry wrote is at or below it.
@@ -3777,6 +3849,311 @@ SEASTAR_TEST_CASE(test_commitlog_last_written_position_of_a_fragmented_entry) {
             }
         });
         BOOST_CHECK_GT(log.last_written_position().id, h.rp().id);
+    });
+}
+
+namespace {
+
+// Reads the commitlog as an archiver does: each call to read_new() reads the
+// part of every segment that was synced since the previous call.
+class synced_reader {
+    commitlog& _log;
+    std::map<segment_id_type, uint64_t> _read;
+public:
+    // What was read: the position and the contents of each entry, in order.
+    std::vector<std::pair<replay_position, std::string>> entries;
+
+    explicit synced_reader(commitlog& log) : _log(log) {}
+
+    future<> read_new() {
+        // An entry never has parts in the results of two calls, so nothing in
+        // the state is needed for the next one.
+        commitlog::replay_state state;
+        for (auto& s : _log.synced_segments()) {
+            auto& read = _read[s.id];
+            BOOST_REQUIRE_LE(read, s.synced_size);
+            if (read == s.synced_size) {
+                continue;
+            }
+            co_await commitlog::read_log_file_range(state, s.path, commitlog::descriptor::FILENAME_PREFIX,
+                    [this] (commitlog::buffer_and_replay_position entry) -> future<> {
+                std::string data;
+                for (auto& frag : entry.buffer) {
+                    data.append(frag.get(), frag.size());
+                }
+                // Check that a new entry is never before one that was already
+                // read, not even in another segment.
+                BOOST_REQUIRE(entries.empty() || entries.back().first < entry.position);
+                entries.emplace_back(entry.position, std::move(data));
+                co_return;
+            }, read, s.synced_size);
+            read = s.synced_size;
+        }
+    }
+};
+
+// The contents of the i'th entry.
+std::string entry_data(int i, size_t size) {
+    auto s = fmt::format("{}-", i);
+    std::string ret;
+    ret.reserve(size + s.size());
+    while (ret.size() < size) {
+        ret += s;
+    }
+    ret.resize(size);
+    return ret;
+}
+
+future<rp_handle> add_data(commitlog& log, table_id id, const std::string& data, commitlog::force_sync sync = commitlog::force_sync::no,
+        db::timeout_clock::time_point timeout = db::timeout_clock::time_point::max()) {
+    return log.add_mutation(id, data.size(), timeout, sync, [&data] (commitlog::output& dst) {
+        dst.write(data.data(), data.size());
+    });
+}
+
+// Checks that every entry is read exactly once, by a reader that follows the
+// writer, whether the segments are new files or recycled ones.
+future<> test_read_synced_ranges(bool use_o_dsync) {
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    // Small enough that the commitlog has to recycle files.
+    cfg.commitlog_total_space_in_mb = 4 * this_smp_shard_count();
+    cfg.allow_going_over_size_limit = false;
+    // Only the calls below sync.
+    cfg.commitlog_sync_period_in_ms = 1000'000;
+    cfg.use_o_dsync = use_o_dsync;
+
+    return cl_test(cfg, [] (commitlog& log) -> future<> {
+        const auto uuid = make_table_id();
+        synced_reader reader(log);
+        std::vector<std::string> written;
+        std::map<segment_id_type, rp_set> handles;
+        // The files are kept open so that the inode number of a deleted file
+        // isn't used again. So if it is seen again, the file was recycled.
+        std::map<uint64_t, file> files;
+        bool recycled = false;
+
+        for (int i = 0; i < 1000; ++i) {
+            // Of various sizes, below and above a sector and a buffer.
+            const auto data = entry_data(i, i % 100 ? 1 + i * 7 : 200'000);
+            auto h = co_await add_data(log, uuid, data);
+            const auto id = h.rp().id;
+            written.push_back(data);
+            const bool new_segment = handles[id].empty();
+            handles[id].put(std::move(h));
+            if (i % 10 && !new_segment) {
+                continue;
+            }
+
+            // The last entry isn't synced yet, so it isn't read.
+            co_await reader.read_new();
+            BOOST_REQUIRE_LT(reader.entries.size(), written.size());
+
+            // Read while another entry is written to the disk.
+            co_await log.sync_all_segments();
+            auto another = add_data(log, uuid, data, commitlog::force_sync::yes);
+            co_await reader.read_new();
+            BOOST_REQUIRE_GE(reader.entries.size(), written.size());
+            auto another_h = co_await std::move(another);
+            written.push_back(data);
+            handles[another_h.rp().id].put(std::move(another_h));
+            co_await reader.read_new();
+            BOOST_REQUIRE_EQUAL(reader.entries.size(), written.size());
+
+            if (new_segment) {
+                auto path = log.synced_segments().back().path;
+                const auto inode = (co_await file_stat(path)).inode_number;
+                if (files.contains(inode)) {
+                    recycled = true;
+                } else {
+                    files.emplace(inode, co_await open_file_dma(path, open_flags::ro));
+                }
+                // Read the previous segments to the end, and release them so
+                // that they are recycled.
+                co_await log.sync_all_segments();
+                co_await reader.read_new();
+                while (handles.size() > 1) {
+                    log.discard_completed_segments(uuid, handles.begin()->second);
+                    handles.erase(handles.begin());
+                }
+                co_await log.wait_for_pending_deletes();
+            }
+        }
+        for (auto& [inode, f] : files) {
+            co_await f.close();
+        }
+        BOOST_REQUIRE(recycled);
+
+        co_await log.sync_all_segments();
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), written.size());
+        for (size_t i = 0; i < written.size(); ++i) {
+            BOOST_REQUIRE(reader.entries[i].second == written[i]);
+        }
+    });
+}
+
+} // anonymous namespace
+
+SEASTAR_TEST_CASE(test_commitlog_read_synced_ranges) {
+    return test_read_synced_ranges(false);
+}
+
+SEASTAR_TEST_CASE(test_commitlog_read_synced_ranges_odsync) {
+    return test_read_synced_ranges(true);
+}
+
+// Check that reading a synced range of a file that isn't the right segment is
+// an error, and doesn't look as if nothing was written there.
+SEASTAR_TEST_CASE(test_commitlog_read_synced_range_wrong_header) {
+    // The test reads the whole file to memory.
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    return cl_test(cfg, [] (commitlog& log) -> future<> {
+        auto h = co_await add_data(log, make_table_id(), entry_data(1, 100), commitlog::force_sync::yes);
+        const auto segment = log.synced_segments().front();
+        const auto contents = co_await seastar::util::read_entire_file_contiguous(std::filesystem::path(segment.path));
+        // The file has the ID of the segment in bytes 8 to 15. When all the
+        // header is zeros, this is a new file that wasn't written yet.
+        for (const size_t size : {8, 24}) {
+            auto changed = contents;
+            std::fill_n(changed.begin() + (size == 8 ? 8 : 0), size, 0);
+            tmpdir dir;
+            const auto path = (dir.path() / std::filesystem::path(segment.path).filename()).native();
+            auto out = co_await make_file_output_stream(co_await open_file_dma(path, open_flags::wo | open_flags::create));
+            co_await out.write(changed);
+            co_await out.close();
+            bool failed = false;
+            try {
+                co_await commitlog::read_log_file_range({}, path, commitlog::descriptor::FILENAME_PREFIX,
+                        [] (commitlog::buffer_and_replay_position) { return make_ready_future<>(); }, 0, segment.synced_size);
+            } catch (const commitlog::segment_error&) {
+                failed = true;
+            }
+            BOOST_REQUIRE(failed);
+        }
+    });
+}
+
+// Check that when an entry in a new segment is synced before the end of the
+// previous segment, it isn't read before it.
+SEASTAR_TEST_CASE(test_commitlog_read_synced_ranges_in_order) {
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_total_space_in_mb = 8 * this_smp_shard_count();
+    cfg.commitlog_sync_period_in_ms = 1000'000;
+    cfg.use_o_dsync = false;
+
+    return cl_test(cfg, [] (commitlog& log) -> future<> {
+        const auto uuid = make_table_id();
+        synced_reader reader(log);
+        const auto large = entry_data(1, 100'000);
+        const auto small = entry_data(2, 100);
+        size_t written = 0;
+        for (int i = 0; i < 50; ++i) {
+            rp_set handles;
+            // Fill a segment without syncing it. The entry that doesn't fit in
+            // it begins another one, while the first is written in the
+            // background.
+            segment_id_type first = 0;
+            while (true) {
+                auto h = co_await add_data(log, uuid, large);
+                ++written;
+                const auto id = h.rp().id;
+                handles.put(std::move(h));
+                if (!first) {
+                    first = id;
+                } else if (id != first) {
+                    break;
+                }
+            }
+            // The order is checked by the reader.
+            auto synced = add_data(log, uuid, small, commitlog::force_sync::yes);
+            ++written;
+            while (!synced.available()) {
+                co_await reader.read_new();
+                co_await coroutine::maybe_yield();
+            }
+            handles.put(co_await std::move(synced));
+            co_await reader.read_new();
+
+            // Check that after sync_all_segments() everything is read.
+            co_await log.sync_all_segments();
+            co_await reader.read_new();
+            BOOST_REQUIRE_EQUAL(reader.entries.size(), written);
+            reader.entries.erase(reader.entries.begin(), reader.entries.end() - 1);
+            written = 1;
+            log.discard_completed_segments(uuid, handles);
+            co_await log.wait_for_pending_deletes();
+        }
+    });
+}
+
+// Check that an entry which is spread over several segments isn't in their
+// synced part until all of it is written, and is then read once. If it fails,
+// it is never in the synced part, and the entries written over it are read.
+SEASTAR_TEST_CASE(test_commitlog_read_synced_ranges_of_a_fragmented_entry) {
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_total_space_in_mb = 8 * this_smp_shard_count();
+    cfg.allow_going_over_size_limit = false;
+    cfg.allow_fragmented_entries = true;
+    cfg.commitlog_sync_period_in_ms = 10;
+    cfg.use_o_dsync = false;
+
+    return cl_test(cfg, [] (commitlog& log) -> future<> {
+        const auto uuid = make_table_id();
+        synced_reader reader(log);
+        const auto small = entry_data(1, 1000);
+        const auto large = entry_data(2, 10 * log.max_record_size());
+
+        // Dirty segments take most of the space, so only a part of the large
+        // entry can be written, and then it waits for space and times out.
+        rp_set handles;
+        for (int i = 0; i < 5; ++i) {
+            co_await log.force_new_active_segment();
+            handles.put(co_await add_data(log, uuid, small, commitlog::force_sync::yes));
+        }
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), 5);
+
+        const auto written_before = log.get_flush_count();
+        auto failing = add_data(log, uuid, large, commitlog::force_sync::no, db::timeout_clock::now() + 1s);
+        bool synced_a_part = false;
+        while (!failing.available()) {
+            synced_a_part |= log.get_flush_count() > written_before;
+            for (auto& s : log.synced_segments()) {
+                BOOST_REQUIRE_LE(s.id, log.last_written_position().id);
+            }
+            co_await reader.read_new();
+            co_await seastar::sleep(1ms);
+        }
+        BOOST_REQUIRE_THROW(failing.get(), timed_out_error);
+        BOOST_REQUIRE(synced_a_part);
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), 5);
+
+
+        // Check that an entry written over the failed one is read.
+        const auto failed_at = log.last_written_position().id;
+        const auto other = entry_data(3, 2000);
+        handles.put(co_await add_data(log, uuid, other, commitlog::force_sync::yes));
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), 6);
+        BOOST_REQUIRE_LE(reader.entries[5].first.id, failed_at);
+        BOOST_REQUIRE(reader.entries[5].second == other);
+
+        // Free the space, and check that the large entry is now read.
+        co_await log.force_new_active_segment();
+        log.discard_completed_segments(uuid, std::exchange(handles, {}));
+        co_await log.wait_for_pending_deletes();
+        handles.put(co_await add_data(log, uuid, large, commitlog::force_sync::no, db::timeout_clock::now() + 10s));
+        handles.put(co_await add_data(log, uuid, small, commitlog::force_sync::yes));
+        co_await log.sync_all_segments();
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), 8);
+        BOOST_REQUIRE(reader.entries[6].second == large);
+        BOOST_REQUIRE(reader.entries[7].second == small);
     });
 }
 
@@ -4368,6 +4745,47 @@ SEASTAR_TEST_CASE(test_rename_segment_calls_rename_hooks) {
             fmt::format("Calls: {}, expected: {}", calls, expected));
 }
 
+// Check that moving a segment to another directory syncs both directories, and
+// does it before after_rename(), where an extension may delete what it kept for
+// the old name. Otherwise the segment could be lost, or come back at its old
+// place, after a power failure.
+SEASTAR_TEST_CASE(test_rename_segment_syncs_directories) {
+    struct sync_counter : public rename_hooks_recorder {
+        uint64_t before = 0;
+        uint64_t after = 0;
+
+        future<> before_rename(const sstring&, const sstring&) override {
+            before = engine().get_io_stats().fsyncs;
+            co_return;
+        }
+        future<> after_rename(const sstring&, const sstring&) override {
+            after = engine().get_io_stats().fsyncs;
+            co_return;
+        }
+    };
+
+    tmpdir tmp;
+    const auto name = [&] (const char* dir) -> sstring { return (tmp.path() / dir / "CommitLog-4-1.log").native(); };
+    co_await touch_directory((tmp.path() / "other").native());
+    co_await create_empty_file(name("."));
+
+    auto ep = std::make_unique<sync_counter>();
+    const auto& counter = *ep;
+    db::extensions exts;
+    exts.add_commitlog_file_extension("sync_counter", std::move(ep));
+
+    // The tests usually run with --unsafe-bypass-fsync, which skips the syncs.
+    // See if this one does, to restore it at the end.
+    const auto syncs = engine().get_io_stats().fsyncs;
+    co_await sync_directory(tmp.path().native());
+    const bool bypassed = engine().get_io_stats().fsyncs == syncs;
+    engine().set_bypass_fsync(false);
+    auto restore = defer([bypassed] () noexcept { engine().set_bypass_fsync(bypassed); });
+
+    co_await commitlog::rename_segment(name("."), name("other"), &exts);
+    BOOST_REQUIRE_EQUAL(counter.after - counter.before, 2);
+}
+
 SEASTAR_TEST_CASE(test_rename_segment_calls_all_rename_hooks) {
     tmpdir tmp;
     const sstring from = (tmp.path() / "CommitLog-4-1.log").native();
@@ -4435,6 +4853,416 @@ SEASTAR_TEST_CASE(test_rename_segment_calls_rename_hooks_of_given_extensions_onl
     // Attach the previously created extensions.
     co_await move_segment(path(3), path(4), &exts);
     BOOST_REQUIRE_EQUAL(calls.size(), 2);
+}
+
+namespace {
+
+// Answers what `answer` returns, and records the calls.
+struct recording_archiver : public commitlog::segment_archiver {
+    struct moved_segment {
+        segment_id_type id;
+        sstring path;
+        uint64_t size;
+    };
+    std::function<action(segment_id_type)> answer;
+    std::vector<segment_id_type> asked;
+    std::vector<moved_segment> moved;
+    std::vector<segment_id_type> failed;
+
+    explicit recording_archiver(action a) : answer([a] (segment_id_type) { return a; }) {}
+
+    action on_segment_released(segment_id_type id, uint64_t synced_size) noexcept override {
+        BOOST_CHECK_GT(synced_size, 0);
+        asked.push_back(id);
+        return answer(id);
+    }
+    void on_segment_moved(segment_id_type id, const sstring& path, uint64_t size) noexcept override {
+        moved.emplace_back(id, path, size);
+    }
+    void on_segment_move_failed(segment_id_type id) noexcept override {
+        failed.push_back(id);
+    }
+    std::vector<segment_id_type> moved_ids() const {
+        return moved | std::views::transform(&moved_segment::id) | std::ranges::to<std::vector>();
+    }
+};
+
+using archiver_action = commitlog::segment_archiver::action;
+
+commitlog::config archiver_test_config(uint64_t total_space_in_mb) {
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_total_space_in_mb = total_space_in_mb * this_smp_shard_count();
+    cfg.allow_going_over_size_limit = false;
+    // The tests don't depend on the timer.
+    cfg.commitlog_sync_period_in_ms = 1000'000;
+    cfg.use_o_dsync = false;
+    return cfg;
+}
+
+future<std::vector<std::string>> read_all_entries(sstring path) {
+    std::vector<std::string> ret;
+    co_await commitlog::read_log_file(path, commitlog::descriptor::FILENAME_PREFIX, [&] (commitlog::buffer_and_replay_position entry) -> future<> {
+        std::string data;
+        for (auto& frag : entry.buffer) {
+            data.append(frag.get(), frag.size());
+        }
+        ret.push_back(std::move(data));
+        co_return;
+    });
+    co_return ret;
+}
+
+// Writes `n` segments with one entry in each, and leaves another one active.
+// The i'th entry is entry_data(i, 1000).
+struct written_segments {
+    table_id table = make_table_id();
+    std::vector<segment_id_type> ids;
+    std::vector<rp_set> handles;
+
+    void release(commitlog& log) {
+        for (auto& h : std::exchange(handles, {})) {
+            log.discard_completed_segments(table, h);
+        }
+    }
+};
+
+future<written_segments> write_segments(commitlog& log, int n) {
+    written_segments ret;
+    for (int i = 0; i < n; ++i) {
+        const auto data = entry_data(i, 1000);
+        auto h = co_await add_data(log, ret.table, data);
+        ret.ids.push_back(h.rp().id);
+        ret.handles.emplace_back().put(std::move(h));
+        co_await log.force_new_active_segment();
+    }
+    co_return ret;
+}
+
+} // anonymous namespace
+
+namespace {
+
+future<> archiver_moves_segments(commitlog& log, const std::vector<std::string>& hook_calls) {
+    recording_archiver archiver(archiver_action::move);
+    log.set_archiver(&archiver);
+    auto unset_archiver = defer([&log] () noexcept { log.set_archiver(nullptr); });
+    auto segments = co_await write_segments(log, 3);
+    const auto synced = log.synced_segments();
+    BOOST_REQUIRE_GE(synced.size(), 3);
+    // Nothing is moved while the commitlog needs the segments.
+    BOOST_REQUIRE(archiver.asked.empty());
+
+    segments.release(log);
+    co_await log.wait_for_pending_deletes();
+    BOOST_REQUIRE_EQUAL(archiver.asked, segments.ids);
+    BOOST_REQUIRE_EQUAL(archiver.moved_ids(), segments.ids);
+
+    for (int i = 0; i < 3; ++i) {
+        const auto& moved = archiver.moved[i];
+        const auto name = std::filesystem::path(std::string_view(synced[i].path)).filename().native();
+        BOOST_REQUIRE_EQUAL(moved.path, log.archive_directory() + "/" + name);
+        BOOST_REQUIRE(!co_await file_exists(synced[i].path));
+        BOOST_REQUIRE_EQUAL(co_await file_size(moved.path), moved.size);
+        BOOST_REQUIRE_GE(moved.size, synced[i].synced_size);
+        const auto entries = co_await read_all_entries(moved.path);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1);
+        BOOST_REQUIRE(entries[0] == entry_data(i, 1000));
+        // The extensions were told, so that they move their files too.
+        BOOST_REQUIRE_EQUAL(std::ranges::count(hook_calls, fmt::format("after_rename({}, {})", synced[i].path, moved.path)), 1);
+    }
+    // The moved segments no longer count as disk space of the commitlog. It may
+    // be allocating a spare segment in the background, so this can take a while.
+    const auto files_size = [dir = std::filesystem::path(std::string_view(log.archive_directory())).parent_path()] {
+        uint64_t ret = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+            ret += entry.is_regular_file() ? entry.file_size() : 0;
+        }
+        return ret;
+    };
+    for (int i = 0; i < 1000 && log.disk_footprint() != files_size(); ++i) {
+        co_await seastar::sleep(10ms);
+    }
+    BOOST_REQUIRE_EQUAL(log.disk_footprint(), files_size());
+    BOOST_REQUIRE_GT(log.min_position().id, segments.ids.back());
+    for (auto& s : log.synced_segments()) {
+        BOOST_REQUIRE_GT(s.id, segments.ids.back());
+    }
+}
+
+} // anonymous namespace
+
+// Check that a segment which the archiver wants moved is moved to the archive
+// directory with its contents, and is gone from the commitlog.
+SEASTAR_TEST_CASE(test_commitlog_archiver_moves_segments) {
+    auto cfg = archiver_test_config(100);
+    auto recorder = std::make_unique<rename_hooks_recorder>();
+    const auto& hook_calls = recorder->calls;
+    db::extensions exts;
+    exts.add_commitlog_file_extension("recorder", std::move(recorder));
+    cfg.extensions = &exts;
+
+    co_await cl_test(cfg, [&] (commitlog& log) {
+        return archiver_moves_segments(log, hook_calls);
+    });
+}
+
+// Check that a segment which the archiver doesn't need is deleted as usual.
+SEASTAR_TEST_CASE(test_commitlog_archiver_releases_segments) {
+    return cl_test(archiver_test_config(100), [] (commitlog& log) -> future<> {
+        recording_archiver archiver(archiver_action::release);
+        log.set_archiver(&archiver);
+        auto unset_archiver = defer([&log] () noexcept { log.set_archiver(nullptr); });
+        auto segments = co_await write_segments(log, 3);
+        segments.release(log);
+        co_await log.wait_for_pending_deletes();
+        BOOST_REQUIRE_EQUAL(archiver.asked, segments.ids);
+        BOOST_REQUIRE(archiver.moved.empty());
+        BOOST_REQUIRE_GT(log.min_position().id, segments.ids.back());
+        BOOST_REQUIRE(!co_await file_exists(log.archive_directory()));
+    });
+}
+
+// Check that a segment which waits for the archiver stays where it is and
+// keeps all the newer ones, until the archiver gives another answer.
+SEASTAR_TEST_CASE(test_commitlog_archiver_keeps_segments_waiting) {
+    return cl_test(archiver_test_config(100), [] (commitlog& log) -> future<> {
+        recording_archiver archiver(archiver_action::release);
+        log.set_archiver(&archiver);
+        auto unset_archiver = defer([&log] () noexcept { log.set_archiver(nullptr); });
+        auto segments = co_await write_segments(log, 4);
+        const auto synced = log.synced_segments();
+        archiver.answer = [&] (segment_id_type id) {
+            return id == segments.ids[1] ? archiver_action::wait : archiver_action::release;
+        };
+        segments.release(log);
+        co_await log.wait_for_pending_deletes();
+        // The first is released, the second waits (and may be asked about
+        // more than once), and the rest aren't asked about.
+        const auto repeated = std::ranges::unique(archiver.asked);
+        archiver.asked.erase(repeated.begin(), repeated.end());
+        BOOST_REQUIRE_EQUAL(archiver.asked, std::vector(segments.ids.begin(), segments.ids.begin() + 2));
+        BOOST_REQUIRE(!co_await file_exists(synced[0].path));
+        for (int i = 1; i < 4; ++i) {
+            BOOST_REQUIRE(co_await file_exists(synced[i].path));
+            BOOST_REQUIRE_EQUAL(log.synced_segments()[i - 1].id, segments.ids[i]);
+        }
+        // They would be replayed after a crash.
+        BOOST_REQUIRE_EQUAL(log.min_position().id, segments.ids[1]);
+
+        archiver.asked.clear();
+        archiver.answer = [] (segment_id_type) { return archiver_action::release; };
+        co_await log.wait_for_pending_deletes();
+        BOOST_REQUIRE_EQUAL(archiver.asked, std::vector(segments.ids.begin() + 1, segments.ids.end()));
+        for (int i = 1; i < 4; ++i) {
+            BOOST_REQUIRE(!co_await file_exists(synced[i].path));
+        }
+    });
+}
+
+// Check that writes which wait at the disk limit continue when segments are
+// moved to the archive directory. No file is recycled for them in this case.
+SEASTAR_TEST_CASE(test_commitlog_archiver_move_frees_space_for_writes) {
+    return cl_test(archiver_test_config(4), [] (commitlog& log) -> future<> {
+        recording_archiver archiver(archiver_action::move);
+        log.set_archiver(&archiver);
+        auto unset_archiver = defer([&log] () noexcept { log.set_archiver(nullptr); });
+        const auto uuid = make_table_id();
+        const auto data = entry_data(0, 100'000);
+        rp_set handles;
+        // Segments are only released when a write already waits for space.
+        uint64_t waited = 0;
+        auto r = log.add_flush_handler([&] (cf_id_type id, replay_position) {
+            if (log.disk_footprint() >= log.disk_limit()) {
+                ++waited;
+                log.discard_completed_segments(id, std::exchange(handles, {}));
+            }
+        });
+        // Several times the disk limit.
+        for (int i = 0; i < 200; ++i) {
+            handles.put(co_await add_data(log, uuid, data, commitlog::force_sync::no, db::timeout_clock::now() + 30s));
+        }
+        BOOST_REQUIRE_GT(waited, 0);
+        BOOST_REQUIRE_GE(archiver.moved.size(), 10);
+        BOOST_REQUIRE(std::ranges::is_sorted(archiver.moved_ids()));
+        log.discard_completed_segments(uuid, std::exchange(handles, {}));
+        co_await log.wait_for_pending_deletes();
+    });
+}
+
+// Check that when released segments wait for the archiver, writes wait at the
+// disk limit, and continue when the archiver lets the segments go.
+SEASTAR_TEST_CASE(test_commitlog_archiver_wait_blocks_writes_at_disk_limit) {
+    return cl_test(archiver_test_config(4), [] (commitlog& log) -> future<> {
+        recording_archiver archiver(archiver_action::wait);
+        log.set_archiver(&archiver);
+        auto unset_archiver = defer([&log] () noexcept { log.set_archiver(nullptr); });
+        const auto uuid = make_table_id();
+        const auto data = entry_data(0, 100'000);
+        auto write = [&] (db::timeout_clock::duration timeout) -> future<> {
+            rp_set handles;
+            handles.put(co_await add_data(log, uuid, data, commitlog::force_sync::no, db::timeout_clock::now() + timeout));
+            log.discard_completed_segments(uuid, handles);
+        };
+        auto write_until_blocked = [&] () -> future<> {
+            // Several times the disk limit.
+            for (int i = 0; i < 200; ++i) {
+                try {
+                    co_await write(100ms);
+                } catch (timed_out_error&) {
+                    // Below the limit it was only slow.
+                    if (log.disk_footprint() >= log.disk_limit()) {
+                        co_return;
+                    }
+                }
+            }
+            BOOST_FAIL("Writes were not blocked");
+        };
+        co_await write_until_blocked();
+
+        for (auto action : {archiver_action::move, archiver_action::release}) {
+            auto blocked = write(30s);
+            archiver.answer = [action] (segment_id_type) { return action; };
+            co_await log.wait_for_pending_deletes();
+            co_await std::move(blocked);
+            archiver.answer = [] (segment_id_type) { return archiver_action::wait; };
+            co_await write_until_blocked();
+        }
+        BOOST_REQUIRE(!archiver.moved.empty());
+        log.set_archiver(nullptr);
+        co_await log.wait_for_pending_deletes();
+    });
+}
+
+namespace {
+
+// Fails the move of a segment before anything is changed.
+struct fail_rename_extension : public rename_hooks_recorder {
+    int error = 0;
+
+    future<> before_rename(const sstring&, const sstring&) override {
+        if (error) {
+            throw std::system_error(error, std::system_category(), "injected before_rename failure");
+        }
+        co_return;
+    }
+};
+
+future<> archiver_failed_move(commitlog& log, fail_rename_extension& ext, int error, bool retried) {
+    recording_archiver archiver(archiver_action::move);
+    log.set_archiver(&archiver);
+    auto unset_archiver = defer([&log] () noexcept { log.set_archiver(nullptr); });
+    auto segments = co_await write_segments(log, 3);
+    ext.error = error;
+    segments.release(log);
+    BOOST_REQUIRE_THROW(co_await log.wait_for_pending_deletes(), std::system_error);
+    BOOST_REQUIRE(archiver.moved.empty());
+    // The archiver was told that the first segment wasn't moved, and it can
+    // still read it. The newer ones weren't tried.
+    BOOST_REQUIRE(!archiver.failed.empty());
+    BOOST_REQUIRE_EQUAL(std::ranges::count(archiver.failed, segments.ids[0]), archiver.failed.size());
+    const auto synced = log.synced_segments();
+    BOOST_REQUIRE_EQUAL(synced.at(0).id, segments.ids[0]);
+    BOOST_REQUIRE_EQUAL((co_await read_all_entries(synced[0].path)).size(), 1);
+    BOOST_REQUIRE_EQUAL(log.min_position().id, segments.ids[0]);
+
+    ext.error = 0;
+    if (retried) {
+        co_await log.wait_for_pending_deletes();
+        BOOST_REQUIRE_EQUAL(archiver.moved_ids(), segments.ids);
+    } else {
+        BOOST_REQUIRE_THROW(co_await log.wait_for_pending_deletes(), std::system_error);
+        BOOST_REQUIRE(archiver.moved.empty());
+        BOOST_REQUIRE_EQUAL(log.min_position().id, segments.ids[0]);
+    }
+}
+
+future<> test_archiver_failed_move(int error, bool retried) {
+    auto cfg = archiver_test_config(100);
+    auto ep = std::make_unique<fail_rename_extension>();
+    auto& ext = *ep;
+    db::extensions exts;
+    exts.add_commitlog_file_extension("fail_rename", std::move(ep));
+    cfg.extensions = &exts;
+
+    co_await cl_test(cfg, [&] (commitlog& log) {
+        return archiver_failed_move(log, ext, error, retried);
+    });
+}
+
+} // anonymous namespace
+
+// Check that a move which failed, and is known to have left the segment in
+// place, is retried, and that newer segments don't go before it.
+SEASTAR_TEST_CASE(test_commitlog_archiver_failed_move_is_retried) {
+    return test_archiver_failed_move(EACCES, true);
+}
+
+// Check that after an I/O error in a move, when it isn't known what is on
+// disk, no segment is moved or deleted any more.
+SEASTAR_TEST_CASE(test_commitlog_archiver_move_with_unknown_result_stops_disposal) {
+    return test_archiver_failed_move(EIO, false);
+}
+
+// Check that segments which are left on disk go to the archiver after a
+// restart, that they never wait (after the replay they must not be replayed
+// again), and that a new segment never gets the id of a segment in the archive
+// directory.
+SEASTAR_TEST_CASE(test_commitlog_archiver_after_restart) {
+    tmpdir tmp;
+    auto cfg = archiver_test_config(100);
+    cfg.commit_log_location = tmp.path().string();
+    cfg.wait_for_replay_cleanup = true;
+
+    std::vector<segment_id_type> ids;
+    {
+        auto log = co_await commitlog::create_commitlog(cfg);
+        co_await log.delete_segments({});
+        auto segments = co_await write_segments(log, 3);
+        ids = segments.ids;
+        co_await log.sync_all_segments();
+        // As if we crashed: the segments are left on disk.
+        co_await log.release();
+        co_await log.shutdown();
+    }
+
+    recording_archiver archiver(archiver_action::wait);
+    segment_id_type last_id;
+    {
+        auto log = co_await commitlog::create_commitlog(cfg);
+        log.set_archiver(&archiver);
+        auto files = co_await log.get_segments_to_replay();
+        BOOST_REQUIRE_EQUAL(files.size(), 3);
+        co_await log.delete_segments(files);
+        BOOST_REQUIRE_EQUAL(archiver.moved_ids(), ids);
+        for (int i = 0; i < 3; ++i) {
+            const auto entries = co_await read_all_entries(archiver.moved[i].path);
+            BOOST_REQUIRE_EQUAL(entries.size(), 1);
+            BOOST_REQUIRE(entries[0] == entry_data(i, 1000));
+        }
+
+        // Check that a segment released by a clean shutdown also goes to the
+        // archiver.
+        archiver.answer = [] (segment_id_type) { return archiver_action::move; };
+        auto segments = co_await write_segments(log, 1);
+        last_id = segments.ids[0];
+        co_await log.shutdown();
+        segments.release(log);
+        co_await log.clear();
+        BOOST_REQUIRE_EQUAL(archiver.moved.back().id, last_id);
+    }
+
+    // Nothing is left to replay, and new ids are above the archived ones even
+    // if the clock is set back.
+    cfg.base_segment_id = 1;
+    auto log = co_await commitlog::create_commitlog(cfg);
+    BOOST_REQUIRE((co_await log.get_segments_to_replay()).empty());
+    co_await log.delete_segments({});
+    auto segments = co_await write_segments(log, 1);
+    BOOST_REQUIRE_GT(segments.ids[0], last_id);
+    segments.release(log);
+    co_await log.shutdown();
+    co_await log.clear();
 }
 
 SEASTAR_TEST_CASE(test_commitlog_add_entries_retain_schemas) {
