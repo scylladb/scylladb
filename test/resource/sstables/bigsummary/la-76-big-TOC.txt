@@ -4,3 +4,5 @@ Digest.sha1
 CompressionInfo.db
 Filter.db
 TOC.txt
+Data.db
+Index.db
