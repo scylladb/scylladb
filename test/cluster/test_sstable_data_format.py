@@ -6,7 +6,8 @@
 """Tests of the `sstable_data_format` cluster config option, which makes a
 table write sstables whose Data file is a Parquet file (version `mu`, with the
 Data file `Data.parquet`). The option takes effect on the next sstable, sstables of both formats
-move between nodes by repair and by file-based tablet streaming, and
+move between nodes by repair and by file-based tablet streaming, incremental
+repair marks and skips sstables of both formats, and
 `upgradesstables` converts a table back.
 """
 
@@ -17,10 +18,13 @@ import os
 from cassandra import ConsistencyLevel  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
+from test.cluster.test_incremental_repair import (get_incremental_repair_sst_read_bytes, get_incremental_repair_sst_skipped_bytes,
+                                                  get_repaired_at_from_sst)
 from test.cluster.util import TABLE_CONFIGS_QUERY, wait_for_config_map_value_on_hosts
 from test.pylib.internal_types import ServerInfo
+from test.pylib.repair import load_tablet_sstables_repaired_at
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.sstable_files import glob_data_files
+from test.pylib.sstable_files import glob_data_files, glob_live_data_files
 from test.pylib.tablets import get_tablet_replicas
 
 logger = logging.getLogger(__name__)
@@ -44,6 +48,21 @@ async def data_files(manager: ScyllaClusterManager, server: ServerInfo) -> set[s
     workdir = await manager.server_get_workdir(server.server_id)
     table_dir = os.path.join(workdir, "data", KS, f"{CF}-????????????????????????????????")
     return {os.path.basename(f) for f in glob_data_files(table_dir)}
+
+
+async def repaired_at_by_data_file(manager: ScyllaClusterManager, server: ServerInfo) -> dict[str, int]:
+    """The repaired_at of each live sstable of the table on a node, by Data file name."""
+    workdir = await manager.server_get_workdir(server.server_id)
+    files = glob_live_data_files(os.path.join(workdir, "data", KS, f"{CF}-????????????????????????????????"))
+    repaired_at = await get_repaired_at_from_sst(files, await manager.server_get_exe(server.server_id))
+    return {os.path.basename(f): value for f, value in repaired_at.items()}
+
+
+async def tablet_sstables_repaired_at(manager: ScyllaClusterManager, cql, server: ServerInfo, host) -> int:
+    """The sstables_repaired_at of the only tablet of the table."""
+    table_id = await manager.get_table_id(KS, CF)
+    [value] = (await load_tablet_sstables_repaired_at(manager, cql, server, host, table_id)).values()
+    return value
 
 
 def data_file_format(name: str) -> str:
@@ -101,7 +120,8 @@ async def test_sstable_data_format(manager: ScyllaClusterManager) -> None:
     cql, hosts = await manager.get_ready_cql(servers)
     await cql.run_async(f"CREATE KEYSPACE {KS} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 2}} "
                         "AND tablets = {'initial': 1}")
-    await cql.run_async(f"CREATE TABLE {KS}.{CF} (pk int PRIMARY KEY, v int)")
+    # Compaction would replace the sstables whose repair state the test follows.
+    await cql.run_async(f"CREATE TABLE {KS}.{CF} (pk int PRIMARY KEY, v int) WITH compaction = {{'class': 'NullCompactionStrategy'}}")
 
     # Before the option is set, the table writes the native format.
     await insert(cql, range(0, 50), ConsistencyLevel.ALL)
@@ -130,12 +150,40 @@ async def test_sstable_data_format(manager: ScyllaClusterManager) -> None:
     before_repair = await data_files(manager, servers[1])
     assert {data_file_format(f) for f in before_repair} == {"native", "parquet"}
     assert not any(k >= 100 for keys in (await local_keys_by_data_file(cql, hosts[1])).values() for k in keys)
-    await manager.api.tablet_repair(servers[0].ip_addr, KS, CF, "all", await_completion=True)
+    assert await tablet_sstables_repaired_at(manager, cql, servers[0], hosts[0]) == 0
+    for s in servers:
+        assert set((await repaired_at_by_data_file(manager, s)).values()) == {0}
+    await manager.api.tablet_repair(servers[0].ip_addr, KS, CF, "all", await_completion=True, incremental_mode="incremental")
     await flush(manager, servers)
     new_parquet_files = {f for f in await data_files(manager, servers[1]) - before_repair if data_file_format(f) == "parquet"}
     assert new_parquet_files
     repaired = set().union(*(keys for f, keys in (await local_keys_by_data_file(cql, hosts[1])).items() if f in new_parquet_files))
     assert repaired >= set(range(100, 150))
+    await check_rows(cql, 150)
+
+    # The repair marks the sstables of both formats, including the ones it wrote.
+    assert await tablet_sstables_repaired_at(manager, cql, servers[0], hosts[0]) == 1
+    repaired_files = []
+    for s in servers:
+        repaired_at = await repaired_at_by_data_file(manager, s)
+        assert {data_file_format(f) for f in repaired_at} == {"native", "parquet"}
+        assert set(repaired_at.values()) == {1}, repaired_at
+        repaired_files.append(set(repaired_at))
+
+    # A second incremental repair reads none of the repaired sstables.
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    marks = [await log.mark() for log in logs]
+    read_bytes = [get_incremental_repair_sst_read_bytes(s) for s in servers]
+    skipped_bytes = [get_incremental_repair_sst_skipped_bytes(s) for s in servers]
+    await manager.api.tablet_repair(servers[0].ip_addr, KS, CF, "all", await_completion=True, incremental_mode="incremental")
+    assert await tablet_sstables_repaired_at(manager, cql, servers[0], hosts[0]) == 2
+    for i, s in enumerate(servers):
+        skipped = await logs[i].grep(r"Skipped adding sst=\S*/(\S+)-TOC\.txt.* for incremental repair", from_mark=marks[i])
+        assert {m.group(1) for _, m in skipped} == {f.rsplit("-", 1)[0] for f in repaired_files[i]}
+        assert get_incremental_repair_sst_read_bytes(s) == read_bytes[i]
+        assert get_incremental_repair_sst_skipped_bytes(s) > skipped_bytes[i]
+        assert await repaired_at_by_data_file(manager, s) == dict.fromkeys(repaired_files[i], 1)
+        assert set().union(*(await local_keys_by_data_file(cql, hosts[i])).values()) == set(range(150))
     await check_rows(cql, 150)
 
     # File-based tablet streaming sends the sstables as they are, in both
