@@ -198,15 +198,24 @@ void set_task_manager(http_context& ctx, routes& r, sharded<tasks::task_manager>
 
             noncopyable_function<future<>(output_stream<char>&&)> f = [r = std::move(res), &gossiper] (output_stream<char>&& os) -> future<> {
                 auto s = std::move(os);
-                auto res = std::move(r);
-                co_await s.write("[");
-                std::string delim = "";
-                for (auto& status: res) {
-                    co_await s.write(std::exchange(delim, ", "));
-                    co_await formatter::write(s, make_status(status, gossiper));
+                std::exception_ptr ex;
+                try {
+                    auto res = std::move(r);
+                    co_await s.write("[");
+                    std::string delim = "";
+                    for (auto& status: res) {
+                        co_await s.write(std::exchange(delim, ", "));
+                        co_await formatter::write(s, make_status(status, gossiper));
+                    }
+                    co_await s.write("]");
+                    co_await s.flush();
+                } catch (...) {
+                    ex = std::current_exception();
                 }
-                co_await s.write("]");
                 co_await s.close();
+                if (ex) {
+                    co_await coroutine::return_exception_ptr(std::move(ex));
+                }
             };
             co_return f;
         } catch (tasks::task_manager::task_not_found& e) {
