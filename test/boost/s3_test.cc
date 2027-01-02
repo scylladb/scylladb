@@ -19,6 +19,8 @@
 #include <seastar/core/fstream.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/shared_future.hh>
+#include <seastar/core/lowres_clock.hh>
+#include <seastar/core/abort_source.hh>
 #include <seastar/http/exception.hh>
 #include <seastar/http/httpd.hh>
 #include <seastar/util/closeable.hh>
@@ -135,6 +137,19 @@ static std::unique_ptr<seastar::http::retry_strategy> make_test_retry_strategy()
 // for a server that does not exist.
 static std::unique_ptr<seastar::http::retry_strategy> make_unretrying_test_retry_strategy() {
     return std::make_unique<test_retry_strategy>(0ms);
+}
+
+// An abort requested mid-backoff must cut the sleep short, not wait it out.
+SEASTAR_THREAD_TEST_CASE(test_default_aws_retry_strategy_backoff_is_abortable) {
+    seastar::abort_source as;
+    aws::default_aws_retry_strategy strategy(8, aws::default_aws_retry_strategy::no_throttling(), &as);
+    auto error = std::make_exception_ptr(aws::aws_exception(aws::aws_error::get_errors().at("HTTP_TOO_MANY_REQUESTS")));
+    auto abort_fiber = seastar::sleep(5ms).then([&as] { as.request_abort(); });
+    auto start = seastar::lowres_clock::now();
+    // Retry 5 of a throttled request backs off for many seconds.
+    BOOST_REQUIRE_THROW(strategy.should_retry(error, 5).get(), seastar::abort_requested_exception);
+    BOOST_REQUIRE_LT(seastar::lowres_clock::now() - start, 1s);
+    abort_fiber.get();
 }
 
 // The test can be run on real AWS-S3 bucket. For that, create a bucket with
