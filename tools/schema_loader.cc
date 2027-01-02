@@ -54,8 +54,10 @@
 #include "gms/feature_service.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/local_strategy.hh"
+#include "locator/simple_strategy.hh"
 #include "tools/schema_loader.hh"
 #include "tools/read_mutation.hh"
+#include "tombstone_gc_extension.hh"
 #include "view_info.hh"
 
 namespace {
@@ -182,8 +184,15 @@ private:
         return is_system_keyspace(unwrap(ks).metadata->name());
     }
     virtual const locator::abstract_replication_strategy& get_replication_strategy(data_dictionary::keyspace ks) const override {
-        static const locator::local_strategy strategy{locator::replication_strategy_params{locator::replication_strategy_config_options{}, {}, data_dictionary::consistency_config_option::eventual}, nullptr};
-        return strategy;
+        static const locator::replication_strategy_params params{locator::replication_strategy_config_options{}, {}, data_dictionary::consistency_config_option::eventual};
+        static const locator::local_strategy local{params, nullptr};
+        // Only some options of tables depend on this, such as the "repair" mode of
+        // tombstone_gc, which isn't allowed in a local keyspace.
+        static const locator::simple_strategy replicated{params, nullptr};
+        if (unwrap(ks).metadata->strategy_name() == "org.apache.cassandra.locator.LocalStrategy") {
+            return local;
+        }
+        return replicated;
     }
     virtual const std::vector<view_ptr>& get_table_views(data_dictionary::table t) const override {
         static const std::vector<view_ptr> empty;
@@ -251,6 +260,19 @@ sstring read_file(std::filesystem::path path) {
     auto file = open_file_dma(path.native(), open_flags::ro).get();
     auto fstream = make_file_input_stream(file);
     return util::read_entire_stream_contiguous(fstream).get();
+}
+
+// If the statement that created the table or view doesn't have the option
+// tombstone_gc, it gets a default that depends on the replication of its
+// keyspace, which isn't known here. And what DESCRIBE printed has this option
+// unless the table doesn't have it. So leave it out.
+schema_ptr without_default_tombstone_gc(schema_ptr s, const cql3::statements::cf_prop_defs& properties) {
+    if (properties.has_property(tombstone_gc_extension::NAME)) {
+        return s;
+    }
+    auto extensions = s->extensions();
+    extensions.erase(tombstone_gc_extension::NAME);
+    return schema_builder(s).set_extensions(std::move(extensions)).build();
 }
 
 std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view schema_str) {
@@ -346,6 +368,7 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
                             db::schema_tables::NAME, db::schema_tables::DROPPED_COLUMNS, kind));
             }
         }
+        auto* create_table = dynamic_cast<cql3::statements::create_table_statement::raw_statement*>(raw_statement.get());
         auto ks = find_or_create_keyspace(cf_statement->keyspace());
         auto prepared_statement = cf_statement->prepare(db, cql_stats, cql3::default_cql_config);
         auto* statement = prepared_statement->statement.get();
@@ -355,7 +378,7 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
         } else if (auto p = dynamic_cast<cql3::statements::create_type_statement*>(statement)) {
             dd_impl.unwrap(ks).metadata->add_user_type(p->create_type(db));
         } else if (auto p = dynamic_cast<cql3::statements::create_table_statement*>(statement)) {
-            auto schema = p->get_cf_meta_data(db);
+            auto schema = without_default_tombstone_gc(p->get_cf_meta_data(db), *create_table->properties().properties());
             // CDC tables use a custom partitioner, which is not reflected when
             // dumping the schema to schema.cql, so we have to manually set it here.
             if (cdc::is_log_name(schema->cf_name())) {
@@ -370,7 +393,7 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
             if (it != real_db.tables.end()) {
                 continue; // view already exists
             }
-            real_db.tables.emplace_back(dd_impl, dd_impl.unwrap(ks), view, true);
+            real_db.tables.emplace_back(dd_impl, dd_impl.unwrap(ks), without_default_tombstone_gc(view, *p->properties().properties()), true);
         } else if (auto p = dynamic_cast<cql3::statements::create_index_statement*>(statement)) {
             auto [res, warnings] = p->build_index_schema(db, token_metadata.local().get());
             if (!res) {
@@ -384,7 +407,7 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
             it->schema = std::move(new_base_schema);
             it->secondary_idx_man.reload();
             auto view = p->create_view_for_index(it->schema, index, db);
-            real_db.tables.emplace_back(dd_impl, dd_impl.unwrap(ks), view, true);
+            real_db.tables.emplace_back(dd_impl, dd_impl.unwrap(ks), without_default_tombstone_gc(view, *p->view_properties().properties()), true);
         } else if (auto p = dynamic_cast<cql3::statements::modification_statement*>(statement);
                 p && (p->type.is_insert() || p->type.is_update())) {
             auto schema = db::schema_tables::dropped_columns();
@@ -430,7 +453,10 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
                 throw std::runtime_error(fmt::format("tools::do_load_schemas(): ALTER TABLE statement refers to an unknown table: {}.{}",
                             new_schema->ks_name(), new_schema->cf_name()));
             }
-            it->schema = std::move(new_schema);
+            // An ALTER TABLE with options also adds the default.
+            const auto& properties = p->properties();
+            it->schema = properties && !it->schema->extensions().contains(tombstone_gc_extension::NAME)
+                    ? without_default_tombstone_gc(std::move(new_schema), *properties) : std::move(new_schema);
         } else {
             throw std::runtime_error(fmt::format("tools::do_load_schemas(): expected statement to be one of (create keyspace, create type, create table, create view, create index, insert/update, alter table), got: {}",
                         typeid(*statement).name()));

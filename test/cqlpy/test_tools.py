@@ -164,12 +164,8 @@ def table_with_counters(cql, keyspace):
 
 def dropped_column_table(cql, keyspace):
     table = util.unique_name()
-    # 'tombstone_gc' is set explicitly because the described schema is fed back to
-    # scylla-sstable, whose schema loader treats every keyspace as local-replication and
-    # therefore rejects the 'repair' mode that a regular keyspace would default to.
     schema = (f"CREATE TABLE {keyspace}.{table} (pk int PRIMARY KEY, v int, w int) "
-              f"WITH compaction = {{'class': 'NullCompactionStrategy'}} "
-              f"AND tombstone_gc = {{'mode': 'timeout'}}")
+              f"WITH compaction = {{'class': 'NullCompactionStrategy'}}")
 
     cql.execute(schema)
 
@@ -431,6 +427,24 @@ def test_scylla_sstable_dump_data(request, cql, test_keyspace, scylla_path, scyl
     assert out
     if output_format == "json":
         assert json.loads(out)
+
+
+# Check that scylla sstable can read the schema of an ordinary table, with the
+# default options, as DESCRIBE prints it and snapshots save it in schema.cql.
+# Its tombstone_gc mode is 'repair', which the tool refused.
+# Reproduces SCYLLADB-4188.
+def test_scylla_sstable_described_schema(cql, test_keyspace, scylla_path, scylla_data_dir):
+    def described_table(cql, keyspace):
+        table = util.unique_name()
+        cql.execute(f'CREATE TABLE {keyspace}.{table} (p int PRIMARY KEY, v int)')
+        cql.execute(f'INSERT INTO {keyspace}.{table} (p, v) VALUES (1, 2345)')
+        nodetool.flush(cql, f'{keyspace}.{table}')
+        return table, ''.join(row.create_statement.rstrip().rstrip(';') + ';\n' for row in cql.execute(f'DESCRIBE TABLE {keyspace}.{table} WITH INTERNALS'))
+    with scylla_sstable(described_table, cql, test_keyspace, scylla_data_dir) as (_, schema_file, sstables):
+        with open(schema_file) as f:
+            assert "'mode': 'repair'" in f.read()
+        out = subprocess.check_output([scylla_path, 'sstable', 'dump-data', '--schema-file', schema_file] + sstables, text=True)
+        assert '2345' in out
 
 
 # Reproduces the tool side of scylladb/scylladb#13350: a snapshot's schema.cql describes a

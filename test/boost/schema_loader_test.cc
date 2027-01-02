@@ -303,6 +303,26 @@ SEASTAR_THREAD_TEST_CASE(test_alter_table_with_properties) {
     BOOST_REQUIRE_EQUAL(schema->gc_grace_seconds().count(), 1234);
 }
 
+// The option tombstone_gc is taken only from the text. Its default for a new
+// table depends on the keyspace, which the loader doesn't know.
+SEASTAR_THREAD_TEST_CASE(test_tombstone_gc) {
+    const auto mode = [] (std::string_view text) {
+        db::config dbcfg;
+        return tools::load_schemas(dbcfg, text).get().back()->tombstone_gc_options().mode();
+    };
+    const std::string create = "CREATE TABLE ks.cf (pk int PRIMARY KEY, v int)";
+    const std::string repair = " WITH tombstone_gc = {'mode': 'repair'}";
+    const std::string view = "CREATE MATERIALIZED VIEW ks.mv AS SELECT * FROM ks.cf WHERE v IS NOT NULL AND pk IS NOT NULL PRIMARY KEY (v, pk)";
+    const std::string index = "CREATE INDEX ON ks.cf (v)";
+    for (const auto& text : {create, create + "; ALTER TABLE ks.cf WITH comment = 'x'", create + repair + "; " + view, create + repair + "; " + index}) {
+        BOOST_REQUIRE(mode(text) == tombstone_gc_mode::timeout);
+    }
+    for (const auto& text : {create + repair, create + repair + "; ALTER TABLE ks.cf WITH comment = 'x'", create + "; ALTER TABLE ks.cf" + repair,
+            create + "; " + view + repair, create + "; " + index + repair}) {
+        BOOST_REQUIRE(mode(text) == tombstone_gc_mode::repair);
+    }
+}
+
 SEASTAR_THREAD_TEST_CASE(test_alter_table_rejected) {
     db::config dbcfg;
     dbcfg.rf_rack_valid_keyspaces(true);
