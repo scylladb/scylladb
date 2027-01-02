@@ -99,10 +99,15 @@ future<> topology::clear_gently() noexcept {
     co_await utils::clear_gently(_nodes);
 }
 
+static utils::UUID make_rack_uuid(const endpoint_dc_rack& dc_rack) {
+    return utils::UUID_gen::get_name_UUID(format("{}:{}", dc_rack.dc, dc_rack.rack));
+}
+
 topology::topology(shallow_copy, config cfg)
         : _shard(this_shard_id())
         , _cfg(cfg)
         , _sort_by_proximity(true)
+        , _rack_uuid(make_rack_uuid(_cfg.local_dc_rack))
 {
     // constructor for shallow copying of token_metadata_impl
 }
@@ -111,6 +116,7 @@ topology::topology(config cfg)
         : _shard(this_shard_id())
         , _cfg(cfg)
         , _sort_by_proximity(!cfg.disable_proximity_sorting)
+        , _rack_uuid(make_rack_uuid(_cfg.local_dc_rack))
         , _random_engine(std::random_device{}())
 {
     tlogger.trace("topology[{}]: constructing using config: endpoint={} id={} dc={} rack={}", fmt::ptr(this),
@@ -130,6 +136,7 @@ topology::topology(topology&& o) noexcept
     , _dc_racks(std::move(o._dc_racks))
     , _sort_by_proximity(o._sort_by_proximity)
     , _datacenters(std::move(o._datacenters))
+    , _rack_uuid(o._rack_uuid)
     , _random_engine(std::move(o._random_engine))
 {
     SCYLLA_ASSERT(_shard == this_shard_id());
@@ -487,10 +494,6 @@ const endpoint_dc_rack& topology::get_location_slow(host_id id) const {
         return get_location();
     }
     throw std::runtime_error(format("Requested location for node {} not in topology. backtrace {}", id, lazy_backtrace()));
-}
-
-utils::UUID topology::get_rack_uuid() const {
-    return utils::UUID_gen::get_name_UUID(format("{}:{}", get_location().dc, get_location().rack));
 }
 
 void topology::sort_by_proximity(locator::host_id address, host_id_vector_replica_set& addresses) const {

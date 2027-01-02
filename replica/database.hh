@@ -1840,6 +1840,15 @@ public:
         auto filter(std::function<bool(std::pair<table_id, lw_shared_ptr<table>>)> f) const {
             return _column_families | std::views::filter(std::move(f));
         }
+
+        // The views of all non-system keyspaces, as a range of view_ptr.
+        auto non_system_views() const {
+            return _column_families
+                    | std::views::filter([] (const auto& e) { return is_non_system_view(*e.second); })
+                    | std::views::transform([] (const auto& e) { return view_ptr(e.second->schema()); });
+        }
+    private:
+        static bool is_non_system_view(const table& t);
     };
 private:
     replica::cf_stats _cf_stats;

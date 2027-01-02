@@ -360,7 +360,10 @@ public:
         return get_location(id).rack;
     }
 
-    utils::UUID get_rack_uuid() const;
+    // Name-based UUID of this node's "dc:rack".
+    utils::UUID get_rack_uuid() const noexcept {
+        return _rack_uuid;
+    }
 
     auto get_local_dc_filter() const noexcept {
         return [ this, local_dc = get_datacenter() ] (auto ep) {
@@ -467,6 +470,9 @@ private:
     bool _sort_by_proximity = true;
 
     std::unordered_set<sstring> _datacenters;
+
+    // Name-based UUID of "dc:rack" of _cfg.local_dc_rack, which is this node's location.
+    utils::UUID _rack_uuid;
 
     mutable random_engine_type _random_engine;
 

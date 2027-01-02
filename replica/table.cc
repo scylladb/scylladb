@@ -4563,6 +4563,13 @@ void tablet_storage_group_manager::update_effective_replication_map(
     auto* new_tablet_map = &erm.get_tablet_map();
     auto* old_tablet_map = std::exchange(_tablet_map, new_tablet_map);
 
+    // Everything below aligns the storage groups with the table's tablet map and this node, whose
+    // host id and rack don't change. A change to the table's tablets replaces its tablet_map object,
+    // and old_erm keeps the old object alive, so the same pointer means there is nothing to adjust.
+    if (new_tablet_map == old_tablet_map) {
+        return;
+    }
+
     // Without a previous map, as from the constructor, allocate the storage groups of all tablets
     // with storage on this replica. From here on that is the same as an update which changes nothing.
     if (!old_tablet_map) {

@@ -2011,9 +2011,7 @@ bool database::has_schema(std::string_view ks_name, std::string_view cf_name) co
 }
 
 std::vector<view_ptr> database::get_views() const {
-    return std::ranges::to<std::vector<view_ptr>>(get_non_system_column_families()
-            | std::views::filter([] (auto& cf) { return cf->schema()->is_view(); })
-            | std::views::transform([] (auto& cf) { return view_ptr(cf->schema()); }));
+    return get_tables_metadata().non_system_views() | std::ranges::to<std::vector>();
 }
 
 future<std::unique_ptr<keyspace>> database::create_in_memory_keyspace(const lw_shared_ptr<keyspace_metadata>& ksm, locator::effective_replication_map_factory& erm_factory, const locator::token_metadata_ptr& token_metadata, system_keyspace system) {
@@ -4072,6 +4070,11 @@ bool database::tables_metadata::contains(table_id id) const {
 
 bool database::tables_metadata::contains(std::pair<std::string_view, std::string_view> kscf) const {
     return _ks_cf_to_uuid.contains(kscf);
+}
+
+bool database::tables_metadata::is_non_system_view(const table& t) {
+    const auto& s = t.schema();
+    return s->is_view() && !is_system_keyspace(s->ks_name());
 }
 
 void database::tables_metadata::for_each_table(std::function<void(table_id, lw_shared_ptr<table>)> f) const {
