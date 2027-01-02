@@ -1,7 +1,9 @@
 Stopping a local repair
 =======================
 
-Issuing a stop to a running nodetool repair does not cause an immediate repair stop.
+Stopping the ``nodetool repair`` command, for example with Ctrl+C, does not stop
+the repair that runs in ScyllaDB. To stop the repair, use the REST API.
+The repair does not stop immediately after you send the request.
 
 
 Issue description
@@ -31,9 +33,11 @@ Resolution
 
 Each step might take a while, so if you abort and check again immediately, the repair in question might still be in RUNNING state.
 
-Please check if the aborted repair stays in RUNNING forever before forcing a stop.
+If the repair is still running after a while, send the same
+``force_terminate_repair`` request again. It is safe to send this request at any
+time. You do not need to check the repair status before you send it again.
 
-*Force a repair stop:*
+*Send the stop request again:*
 
 .. code-block:: sh
 
