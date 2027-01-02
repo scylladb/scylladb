@@ -406,7 +406,6 @@ add_scylla_test(combined_tests
     commitlog_test.cc
     cql_functions_test.cc
     cql_query_group_test.cc
-    cql_query_large_test.cc
     cql_query_test.cc
     cql_ddl_test.cc
     database_test.cc
