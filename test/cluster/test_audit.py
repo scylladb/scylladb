@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import socket
 import socketserver
+import struct
 import tempfile
 import threading
 import uuid
@@ -40,6 +41,7 @@ from test.cluster.dtest.tools.assertions import assert_invalid
 from test.cluster.dtest.tools.data import rows_to_list, run_in_parallel
 
 from test.cluster.test_alternator import alternator_config, get_alternator, get_secret_key, unique_table_name
+from test.cqlpy import cql_frames
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
@@ -1259,6 +1261,43 @@ class CQLAuditTester(AuditTester):
                 assert isinstance(error, AuthenticationFailed)
 
         session.execute("DROP ROLE IF EXISTS no_login_role")
+
+    async def _test_negative_audit_records_auth_incomplete(self):
+        """
+        Test that a refused login is audited as a failed AUTH attempt if its token is
+        well-formed and names a user, and only then.
+        """
+        session = await self.prepare(user="cassandra", password="cassandra", create_keyspace=False)
+        server = (await self.manager.running_servers())[0]
+
+        def with_length(token: bytes) -> bytes:
+            return struct.pack("!i", len(token)) + token
+
+        def refused_login(body: bytes, error: int):
+            with socket.create_connection((server.ip_addr, 9042)) as sock:
+                cql_frames.request(sock, cql_frames.STARTUP, cql_frames.encode_string_map({"CQL_VERSION": "3.0.0"}))
+                response = cql_frames.request(sock, cql_frames.AUTH_RESPONSE, body)
+                assert response.opcode == cql_frames.ERROR
+                assert response.body.read_int() == error, f"unexpected error for {body!r}"
+
+        BAD_CREDENTIALS, PROTOCOL_ERROR = 0x0100, 0x000A
+        # A SASL PLAIN token is "[authorization id] NUL user NUL password"
+        not_audited = [
+            (with_length(b"\0\0some_password"), BAD_CREDENTIALS),
+            (with_length(b"some_password"), BAD_CREDENTIALS),
+            (with_length(b""), BAD_CREDENTIALS),
+            (struct.pack("!i", -1), BAD_CREDENTIALS),  # a null token
+            (b"\0some_user\0wrong_password", PROTOCOL_ERROR),  # no length
+            (struct.pack("!i", 100) + b"\0some_user\0wrong_password", PROTOCOL_ERROR),
+            (b"", PROTOCOL_ERROR),
+        ]
+        for username, token in [("some_user", b"\0some_user\0"), ("other_user", b"\0other_user\0pass\0junk")]:
+            expected_entry = AuditEntry(category="AUTH", statement="LOGIN", table="", ks="", user=username, cl="", error=True)
+            # The attempts which aren't audited go first, so a record of theirs would be one too many.
+            with self.assert_entries_were_added(session, [expected_entry], filter_out_cassandra_auth=True):
+                for body, error in not_audited:
+                    refused_login(body, error)
+                refused_login(with_length(token), BAD_CREDENTIALS)
 
     async def _test_negative_audit_records_admin(self):
         """
@@ -2524,6 +2563,7 @@ async def test_audit_table_auth(manager: ScyllaClusterManager, rules_mode: bool)
     await t._test_user_password_masking(AuditBackendTable)
     await t._test_negative_audit_records_auth()
     await t._test_negative_audit_records_auth_no_login()
+    await t._test_negative_audit_records_auth_incomplete()
     await t._test_negative_audit_records_admin()
     await t._test_negative_audit_records_dml()
     await t._test_negative_audit_records_dcl()

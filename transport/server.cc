@@ -1774,19 +1774,25 @@ void cql_server::connection::maybe_update_scheduling_group_after_reclassificatio
 future<std::unique_ptr<cql_server::response>> cql_server::connection::process_auth_response(uint16_t stream, request_reader in, service::client_state& client_state,
         tracing::trace_state_ptr trace_state) {
     auto sasl_challenge = client_state.get_auth_service()->underlying_authenticator().new_sasl_challenge();
-    utils::result_with_exception_ptr<bytes_view> buf = in.read_raw_bytes_view(in.bytes_left());
-    if (!buf) {
-        co_return coroutine::exception(std::move(buf).assume_error());
+    utils::result_with_exception_ptr<int32_t> size = in.read_int();
+    if (!size) {
+        co_return coroutine::exception(std::move(size).assume_error());
     }
-    auto challenge = sasl_challenge->evaluate_response(buf.assume_value());
-    if (!sasl_challenge->is_complete()) {
-        co_return make_auth_challenge(stream, std::move(challenge), trace_state);
+    // A negative size means a null token
+    utils::result_with_exception_ptr<bytes_view> token = in.read_raw_bytes_view(std::max(size.assume_value(), 0));
+    if (!token) {
+        co_return coroutine::exception(std::move(token).assume_error());
     }
 
     // The authenticator does not consult the LOGIN flag, so both checks have to
     // run before the audit record can state the outcome of the login.
+    bytes challenge;
     std::exception_ptr ex;
     try {
+        challenge = sasl_challenge->evaluate_response(token.assume_value());
+        if (!sasl_challenge->is_complete()) {
+            co_return make_auth_challenge(stream, std::move(challenge), trace_state);
+        }
         client_state.set_login(co_await sasl_challenge->get_authenticated_user());
         update_scheduling_group();
         co_await client_state.check_user_can_login();
@@ -1794,7 +1800,10 @@ future<std::unique_ptr<cql_server::response>> cql_server::connection::process_au
         ex = std::current_exception();
     }
 
-    co_await audit::inspect_login(sasl_challenge->get_username(), client_state.get_client_address().addr(), bool(ex));
+    // A refused login which named no user has nothing to audit.
+    if (!ex || !sasl_challenge->get_username().empty()) {
+        co_await audit::inspect_login(sasl_challenge->get_username(), client_state.get_client_address().addr(), bool(ex));
+    }
 
     if (ex) {
         co_return coroutine::exception(std::move(ex));

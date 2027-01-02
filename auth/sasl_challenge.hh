@@ -36,6 +36,7 @@ public:
 
     virtual future<authenticated_user> get_authenticated_user() const = 0;
 
+    /// Also available if \c evaluate_response() refused the client's response. Empty if that had no user name, or might have had a password in its place.
     virtual const sstring& get_username() const = 0;
 };
 

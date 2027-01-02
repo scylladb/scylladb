@@ -66,19 +66,15 @@ class TestAuth(Tester):
         except NoHostAvailable as e:
             assert isinstance(next(iter(e.errors.values())), AuthenticationFailed)
         # Authentication ID must not be null
-        try:
+        with pytest.raises(NoHostAvailable) as e:
             self.get_session(user="", password="")
-        except NoHostAvailable as e:
-            assert isinstance(next(iter(e.errors.values())), AuthenticationFailed)
-            assert "Authentication ID must not be null" in str(next(iter(e.errors.values())))
+        assert isinstance(next(iter(e.value.errors.values())), AuthenticationFailed)
+        assert "Authentication ID must not be null" in str(next(iter(e.value.errors.values())))
         # Password must not be null
-        try:
+        with pytest.raises(NoHostAvailable) as e:
             self.get_session(user="cassandra", password="")
-        except NoHostAvailable as e:
-            assert isinstance(next(iter(e.errors.values())), AuthenticationFailed)
-            # Currently the null password can't be identified, comment the assert
-            # https://github.com/scylladb/scylla/issues/2274
-            # assert 'Password must not be null' in str(list(e.errors.values())[0])
+        assert isinstance(next(iter(e.value.errors.values())), AuthenticationFailed)
+        assert "Password must not be null" in str(next(iter(e.value.errors.values())))
 
     @pytest.mark.single_node
     def test_anonymous(self):

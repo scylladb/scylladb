@@ -125,7 +125,7 @@ async def do_cql_handshake(reader, writer):
     opcode = response[4]
     if opcode == 0x03:  # AUTHENTICATE
         # Send AUTH_RESPONSE with default credentials
-        auth_body = b'\x00cassandra\x00cassandra'
+        auth_body = b'\x00\x00\x00\x14\x00cassandra\x00cassandra'
         auth_frame = bytearray()
         auth_frame.append(0x04)
         auth_frame.append(0x00)
@@ -240,7 +240,7 @@ async def send_cql_with_proxy_header_tls(
 
         opcode = response[4]
         if opcode == 0x03:  # AUTHENTICATE
-            auth_body = b'\x00cassandra\x00cassandra'
+            auth_body = b'\x00\x00\x00\x14\x00cassandra\x00cassandra'
             auth_frame = bytearray()
             auth_frame.append(0x04)
             auth_frame.append(0x00)
@@ -583,7 +583,7 @@ async def test_proxy_protocol_ssl_shard_aware(proxy_server):
             response = ssl_sock.recv(4096)
             opcode = response[4]
             if opcode == 0x03:  # AUTHENTICATE
-                auth_body = b'\x00cassandra\x00cassandra'
+                auth_body = b'\x00\x00\x00\x14\x00cassandra\x00cassandra'
                 auth_frame = bytearray()
                 auth_frame.append(0x04)
                 auth_frame.append(0x00)
@@ -671,7 +671,7 @@ async def test_proxy_protocol_ssl_port_preserved(proxy_server):
         response = ssl_sock.recv(4096)
         opcode = response[4]
         if opcode == 0x03:  # AUTHENTICATE
-            auth_body = b'\x00cassandra\x00cassandra'
+            auth_body = b'\x00\x00\x00\x14\x00cassandra\x00cassandra'
             auth_frame = bytearray()
             auth_frame.append(0x04)
             auth_frame.append(0x00)

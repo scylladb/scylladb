@@ -23,6 +23,8 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
+#include <seastar/testing/thread_test_case.hh>
+#include <seastar/util/alloc_failure_injector.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/exception_utils.hh"
@@ -30,6 +32,7 @@
 #include "auth/allow_all_authenticator.hh"
 #include "auth/authenticator.hh"
 #include "auth/password_authenticator.hh"
+#include "auth/sasl_challenge.hh"
 #include "auth/service.hh"
 #include "auth/authenticated_user.hh"
 #include "message/messaging_service.hh"
@@ -507,5 +510,49 @@ SEASTAR_TEST_CASE(test_service_level_tenant_uses_ack_and_mapreduce_connections) 
         create_and_check_service_level("sl_ack_first", messaging_verb::MUTATION_DONE);
     });
 }
+
+// Reproduces SCYLLADB-7781.
+BOOST_AUTO_TEST_CASE(test_plain_sasl_token) {
+    using namespace std::string_view_literals;
+    std::string_view password;
+    auth::plain_sasl_challenge challenge([&password] (std::string_view, std::string_view p) {
+        password = p;
+        return make_ready_future<auth::authenticated_user>(auth::anonymous_user());
+    });
+    for (auto token : {"\0user\0pass"sv, "authz\0user\0pass"sv, "\0user\0pass\0"sv}) {
+        challenge.evaluate_response(to_bytes_view(token));
+        BOOST_REQUIRE(challenge.is_complete());
+        BOOST_REQUIRE_EQUAL(challenge.get_username(), "user");
+        challenge.get_authenticated_user().get();
+        BOOST_REQUIRE_EQUAL(password, "pass");
+    }
+    // A password with a NUL would be hashed only up to it.
+    for (auto token : {"\0user\0pass\0junk"sv, "\0user\0\0\0"sv, "\0user\0"sv}) {
+        BOOST_REQUIRE_THROW(challenge.evaluate_response(to_bytes_view(token)), exceptions::authentication_exception);
+        BOOST_REQUIRE(!challenge.is_complete());
+        BOOST_REQUIRE_EQUAL(challenge.get_username(), "user");
+    }
+    // The first NUL is missing, so the password is where the user name should be.
+    for (auto token : {"user\0pass\0"sv, "user\0pass\0\0\0"sv}) {
+        BOOST_REQUIRE_THROW(challenge.evaluate_response(to_bytes_view(token)), exceptions::authentication_exception);
+        BOOST_REQUIRE_EQUAL(challenge.get_username(), "");
+    }
+}
+
+#ifdef SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
+// The audit calls get_username() after any failure, and must not hide its error.
+SEASTAR_THREAD_TEST_CASE(test_plain_sasl_username_after_bad_alloc) {
+    // Too long for the small string optimization, so copying the user name allocates.
+    const auto token = sstring(1, '\0') + sstring(100, 'u') + sstring("\0pass", 5);
+    auth::plain_sasl_challenge challenge([] (std::string_view, std::string_view) {
+        return make_ready_future<auth::authenticated_user>(auth::anonymous_user());
+    });
+    auto& injector = seastar::memory::local_failure_injector();
+    injector.fail_after(0);
+    BOOST_REQUIRE_THROW(challenge.evaluate_response(to_bytes_view(std::string_view(token))), std::bad_alloc);
+    injector.cancel();
+    BOOST_REQUIRE_EQUAL(challenge.get_username(), "");
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()

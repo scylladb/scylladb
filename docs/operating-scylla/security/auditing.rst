@@ -237,7 +237,8 @@ roles.
    A login attempt that establishes no role name, such as one whose client
    certificate was rejected, is audited with an empty user name. ``roles: ["*"]``
    and ``roles: [""]`` match it; a rule listing only specific patterns, such as
-   ``["admin_*"]``, does not record such attempts.
+   ``["admin_*"]``, does not record such attempts. A refused password login whose token
+   names no user, or has no valid length, is not recorded at all.
 
 ``audit_rules`` is a live-updatable parameter. To apply changes at runtime, edit
 ``scylla.yaml`` and send ``SIGHUP`` to the ScyllaDB process. See
