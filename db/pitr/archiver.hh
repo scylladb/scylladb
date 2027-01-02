@@ -105,8 +105,9 @@ private:
         sstring moved_path;
         // The commitlog was told to move the file, and is doing it now.
         bool moving = false;
-        // See commitlog_range::unknown_end.
+        // See commitlog_range.
         bool unknown_end = false;
+        uint64_t archived_until = 0;
     };
 
     // commitlog::segment_archiver
@@ -133,7 +134,7 @@ private:
     // Uploads the parts that the shards left, together.
     future<> store_together(const std::vector<foreign_ptr<std::unique_ptr<shard_writes>>>& writes);
     // Finds the last object of this node in the current location, if that isn't
-    // known yet, and sets _last_object.
+    // known yet, and sets _last_object and _archived_until_position.
     future<> find_last_object(const archive_storage& dest);
     struct new_object {
         uint64_t number;
@@ -151,6 +152,9 @@ private:
     future<shard_writes> read_new_writes();
     // What read_new_writes() returned was uploaded too.
     future<> finish_round();
+    // Skips what the previous runs of this node archived: everything until these
+    // positions.
+    void skip_archived(const std::map<uint32_t, replay_position>& archived_until);
     void update_segments();
     // Updates _tables and _active by the current schema and the cluster config
     // cache.
@@ -219,6 +223,7 @@ private:
     uint64_t _last_stored_object = 0;
     // By the shard that wrote it, until where the commitlog is archived.
     std::map<uint32_t, replay_position> _archived_until_position;
+    bool _skipped_archived = false;
     semaphore _listing{1};
     // Something may need to be archived. If not, there are no rounds.
     bool _needs_rounds = true;

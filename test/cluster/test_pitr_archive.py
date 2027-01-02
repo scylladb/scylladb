@@ -307,6 +307,34 @@ async def test_table_becomes_supported(manager: ScyllaClusterManager, s3_storage
         assert list_objects(s3_storage, 'commitlog/')
 
 
+async def test_archive_after_restart(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    """Check that what is uploaded after a restart doesn't overlap what was
+    already uploaded before it.
+    """
+    server = await add_server(manager, s3_storage)
+    cql = manager.get_cql()
+    # Only the calls to sync() upload.
+    await cql.run_async('ALTER CLUSTER WITH continuous_backup_sealing_seconds = 3600')
+    async with new_test_keyspace(manager, TABLETS) as ks, \
+            new_test_table(manager, ks, 'p int PRIMARY KEY, v blob', PITR) as table:
+        await write(cql, table, range(10))
+        await sync(manager, server)
+        first, = list_objects(s3_storage, 'commitlog/')
+        await write(cql, table, range(10))
+        await manager.server_stop_gracefully(server.server_id)
+        await manager.server_start(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        await sync(manager, server)
+        await write(cql, table, [0])
+        await sync(manager, server)
+        objects = list_objects(s3_storage, 'commitlog/')
+        assert len(objects) == 3 and objects[0] == first
+        # The earliest write of each object is later than what was uploaded
+        # before it.
+        earliest = [int(o.split('_')[1]) for o in objects]
+        assert earliest[0] < earliest[1] < earliest[2]
+
+
 # A small commitlog, so that a test can fill it. A node with two shards doesn't
 # start with much less.
 SMALL_COMMITLOG = {'commitlog_segment_size_in_mb': 1, 'commitlog_total_space_in_mb': 64}

@@ -29,7 +29,7 @@ public:
         : _config(config), _writer(std::in_place)
     {}
 
-    future<> add(commitlog::buffer_and_replay_position entry, detail::commitlog_entry_serialization_format format) {
+    future<> add(commitlog::buffer_and_replay_position entry, detail::commitlog_entry_serialization_format format, uint64_t archived_until) {
         commitlog_entry_reader reader(entry.buffer, format);
         // Anything else is written only for strongly consistent tables, which
         // aren't archived.
@@ -47,6 +47,11 @@ public:
                         entry.position, mutation->mutation().column_family_id(), version));
             }
             mapping = _mappings.emplace(version, *mutation->mapping()).first;
+        }
+        // Not before this: if a later write has the same schema, this may be the
+        // only one in the segment that has the mapping.
+        if (entry.position.pos < archived_until) {
+            co_return;
         }
         if (_writer->size() >= _config.max_part_size || _writer->footer_size() >= enough_footer_bytes) {
             co_await _config.store(co_await finish_part(entry.position));
@@ -71,8 +76,10 @@ future<> read_range(const archive_builder_config& config, builder& b, const comm
                 ? detail::commitlog_entry_serialization_format::variant : detail::commitlog_entry_serialization_format::mutation;
         std::exception_ptr not_found;
         try {
-            co_await commitlog::read_log_file_range(state, path, d.filename_prefix, [&b, format] (commitlog::buffer_and_replay_position entry) {
-                return b.add(std::move(entry), format);
+            co_await commitlog::read_log_file_range(state, path, d.filename_prefix, [&b, format, &range] (commitlog::buffer_and_replay_position entry) {
+                // An entry in several segments has the position of its beginning.
+                const auto archived_until = entry.position.id == range.segment ? range.archived_until : 0;
+                return b.add(std::move(entry), format, archived_until);
             }, range.begin, range.end, config.extensions);
             co_return;
         } catch (const std::system_error& e) {

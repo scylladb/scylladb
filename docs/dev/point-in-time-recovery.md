@@ -394,8 +394,11 @@ format of the archived commitlog has [its own version](#format).
 ### After a restart
 
 The segments that were found on disk are moved to the `archive` directory after
-they are replayed, and archived from their beginning, maybe again. Applying a
-write twice is harmless.
+they are replayed. To know what was already archived, the archiver reads the
+footer of the last object that the node wrote: it has the position until which
+the commitlog of each shard was archived. What is before these positions isn't
+archived again. If this object is damaged, everything that is still on the disk
+is archived, maybe again. Applying a write twice is harmless.
 
 Which tables were dropped is also known only in memory. So if a node restarts
 before it uploaded the last writes of a dropped table, they are lost.
@@ -505,7 +508,8 @@ table 1, shard 0 | table 1, shard 5 | table 2, shard 0 | ... | footer | trailer
   size before compression, the number of writes, and the minimum and maximum
   write timestamp.
   The footer also has, for each shard of the node, the position until which its
-  commitlog was archived, in this object or in earlier ones.
+  commitlog was archived, in this object or in earlier ones: see [After a
+  restart](#after-a-restart).
 * The **trailer** is the last 20 bytes: the footer's size (4 bytes), the
   version of the format (4 bytes), a CRC32C checksum of the footer, its size
   and the version (4 bytes), and the magic number (the 8 characters

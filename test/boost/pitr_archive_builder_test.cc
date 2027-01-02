@@ -345,6 +345,27 @@ SEASTAR_THREAD_TEST_CASE(test_moved_segment) {
     BOOST_REQUIRE_THROW(env.archive(), std::system_error);
 }
 
+// Check that what was already archived of a segment isn't archived again when the
+// segment is read from its beginning, although the later writes need the schema
+// that only the first one has.
+SEASTAR_THREAD_TEST_CASE(test_skip_archived) {
+    test_env env;
+    const auto s = make_schema("t");
+    env.archived = {s->id()};
+    for (int i = 0; i < 5; ++i) {
+        env.write(s, make_write(s, i, 1000));
+    }
+    env.archive();
+    for (int i = 5; i < 10; ++i) {
+        env.write(s, make_write(s, i, 1000));
+    }
+    auto ranges = env.new_ranges();
+    BOOST_REQUIRE_EQUAL(ranges.size(), 1);
+    ranges[0].archived_until = std::exchange(ranges[0].begin, 0);
+    env.add_part(build_archive_parts(env.config, ranges).get().rest);
+    env.check();
+}
+
 // Check a segment whose synced size isn't known: everything in the file is
 // archived, although it ends with something that isn't an entry.
 SEASTAR_THREAD_TEST_CASE(test_unknown_end) {

@@ -20,6 +20,7 @@
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/commitlog/commitlog_extensions.hh"
+#include "db/pitr/archive_reader.hh"
 #include "db/extensions.hh"
 #include "db/pitr/node_object.hh"
 #include "db/pitr/restore.hh"
@@ -272,7 +273,7 @@ std::map<shard_id, std::vector<commitlog_range>> archiver::pending_ranges() cons
     std::map<shard_id, std::vector<commitlog_range>> ret;
     for (auto& [id, s] : _segments) {
         if (s.archived < s.size) {
-            ret[replay_position(id).shard_id()].push_back({.segment = id, .begin = s.archived, .end = s.size, .unknown_end = s.unknown_end});
+            ret[replay_position(id).shard_id()].push_back({.segment = id, .begin = s.archived, .end = s.size, .unknown_end = s.unknown_end, .archived_until = s.archived_until});
         }
     }
     return ret;
@@ -380,6 +381,19 @@ future<> archiver::find_last_object(const archive_storage& dest) {
             break;
         }
     }
+    if (last) {
+        try {
+            archive_reader reader(dest, archive_prefix(dest.loc, my_id(), last->late()) + last->to_string(), last->size, _as);
+            for (const auto& position : (co_await reader.footer()).archived_until) {
+                auto& until = _archived_until_position[position.shard_id()];
+                until = std::max(until, position);
+            }
+        } catch (const malformed_archive_error& e) {
+            // Archiving something twice is harmless.
+            archiver_log.warn("Cannot read from {} what this node already archived, so everything that is still on its disk is archived again: {}",
+                    last->to_string(), e.what());
+        }
+    }
     _last_stored_object = last ? last->number : 0;
     _last_object = std::max(_last_object.value_or(0), _last_stored_object);
     _listed_location = location;
@@ -424,6 +438,23 @@ void archiver::end_object(uint64_t number, const std::map<uint32_t, replay_posit
     for (const auto& [shard, position] : archived_until) {
         auto& until = _archived_until_position[shard];
         until = std::max(until, position);
+    }
+}
+
+void archiver::skip_archived(const std::map<uint32_t, replay_position>& archived_until) {
+    // The commitlog is archived in order, so everything before these positions
+    // was archived, or has no writes that should be. The segment of this
+    // position is still read from its beginning, for the schemas that are there.
+    for (auto& [id, s] : _segments) {
+        const auto it = archived_until.find(replay_position(id).shard_id());
+        if (!s.unknown_end || it == archived_until.end()) {
+            continue;
+        }
+        if (id < it->second.id || (id == it->second.id && it->second.pos >= s.size)) {
+            s.archived = s.size;
+        } else if (id == it->second.id) {
+            s.archived_until = it->second.pos;
+        }
     }
 }
 
@@ -584,6 +615,9 @@ future<bool> archiver::archive_round() {
     co_await update_tables();
     if (!_tables.empty()) {
         co_await retry_storage("list the archived commitlog", [this] (const archive_storage& dest) { return find_last_object(dest); });
+        if (!std::exchange(_skipped_archived, true)) {
+            co_await container().invoke_on_all(&archiver::skip_archived, _archived_until_position);
+        }
     }
     std::vector<foreign_ptr<std::unique_ptr<shard_writes>>> writes(this_smp_shard_count());
     co_await container().invoke_on_all([&] (archiver& a) -> future<> {

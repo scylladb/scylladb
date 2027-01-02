@@ -42,6 +42,9 @@ struct commitlog_range {
     // node started, so `end` is the size of the file. The entries may end
     // before it, as in a replay.
     bool unknown_end = false;
+    // The entries before this offset were already archived. They are read only
+    // because later entries may use the schemas that are in them.
+    uint64_t archived_until = 0;
 };
 
 struct archive_builder_config {
