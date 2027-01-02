@@ -11,6 +11,7 @@
 #include "compaction_strategy_state.hh"
 #include "sstables/sstable_set_impl.hh"
 #include <algorithm>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "tombstone_gc.hh"
 
 namespace compaction {
@@ -49,20 +50,24 @@ future<compaction_descriptor> leveled_compaction_strategy::get_sstables_for_comp
     // theoretically contain oldest non-overlapping data.
     auto compaction_time = gc_clock::now();
     for (auto level = int(manifest.get_level_count()); level >= 0; level--) {
-        auto& sstables = manifest.get_level(level);
-        // filter out sstables which droppable tombstone ratio isn't greater than the defined threshold.
-        std::erase_if(sstables, [this, compaction_time, &table_s] (const sstables::shared_sstable& sst) -> bool {
-            return !worth_dropping_tombstones(sst, compaction_time, table_s);
-        });
-        if (sstables.empty()) {
-            continue;
+        sstables::shared_sstable best;
+        double best_ratio = 0;
+        for (const auto& sst : manifest.get_level(level)) {
+            // There can be thousands of sstables, and each estimate walks histograms.
+            co_await coroutine::maybe_yield();
+            // skip sstables which droppable tombstone ratio isn't greater than the defined threshold.
+            if (!worth_dropping_tombstones(sst, compaction_time, table_s)) {
+                continue;
+            }
+            auto ratio = sst->estimate_droppable_tombstone_ratio(compaction_time, table_s.get_tombstone_gc_state(), table_s.schema());
+            if (!best || ratio > best_ratio) {
+                best = sst;
+                best_ratio = ratio;
+            }
         }
-        auto& sst = *std::max_element(sstables.begin(), sstables.end(), [&] (auto& i, auto& j) {
-            auto ratio_i = i->estimate_droppable_tombstone_ratio(compaction_time, table_s.get_tombstone_gc_state(), table_s.schema());
-            auto ratio_j = j->estimate_droppable_tombstone_ratio(compaction_time, table_s.get_tombstone_gc_state(), table_s.schema());
-            return ratio_i < ratio_j;
-        });
-        co_return compaction_descriptor({ sst }, sst->get_sstable_level());
+        if (best) {
+            co_return compaction_descriptor({ best }, best->get_sstable_level());
+        }
     }
     co_return compaction_descriptor();
 }
