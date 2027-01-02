@@ -723,6 +723,16 @@ SEASTAR_TEST_CASE(ldap_pruner_no_crash_after_loader_cleared) {
     co_await do_with_cql_env_thread([call_count](cql_test_env& env) {
         auto& cache = env.auth_cache().local();
 
+        // The pruner reloads only the permissions of existing resources.
+        const auto cache_all = [](const auth::resource&) {
+            return true;
+        };
+        cache.set_permission_loader(
+                [](const auth::role_or_anonymous&, const auth::resource&) {
+                    return seastar::make_ready_future<auth::permission_set>();
+                },
+                cache_all);
+
         testlog.info("Populating 50 cache entries");
         for (int i = 0; i < 50; i++) {
             auto r = auth::make_data_resource("system", fmt::format("t{}", i));
@@ -731,12 +741,12 @@ SEASTAR_TEST_CASE(ldap_pruner_no_crash_after_loader_cleared) {
 
         testlog.info("Installing slow permission loader (10ms per call)");
         cache.set_permission_loader(
-            [call_count] (const auth::role_or_anonymous&, const auth::resource&)
-                    -> seastar::future<auth::permission_set> {
-                ++(*call_count);
-                co_await seastar::sleep(std::chrono::milliseconds(10));
-                co_return auth::permission_set();
-            });
+                [call_count](const auth::role_or_anonymous&, const auth::resource&) -> seastar::future<auth::permission_set> {
+                    ++(*call_count);
+                    co_await seastar::sleep(std::chrono::milliseconds(10));
+                    co_return auth::permission_set();
+                },
+                cache_all);
 
         testlog.info("Waiting for pruner to start reloading");
         while (*call_count == 0) {
