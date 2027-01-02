@@ -9,8 +9,11 @@
 #include "db/pitr/pitr.hh"
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <stdexcept>
 
+#include <fmt/chrono.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <seastar/core/coroutine.hh>
@@ -32,6 +35,8 @@
 #include "schema/schema.hh"
 #include "service/client_state.hh"
 #include "service/paxos/paxos_state.hh"
+#include "service/query_state.hh"
+#include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 
 // Defined in replica/distributed_loader.cc.
@@ -99,6 +104,11 @@ static std::string to_json(const location& loc) {
 
 std::string canonical_location_json(std::string_view json) {
     return to_json(parse_location(json));
+}
+
+location in_directory(location loc, std::string_view directory) {
+    loc.prefix = loc.prefix.empty() ? std::string(directory) : fmt::format("{}/{}", loc.prefix, directory);
+    return loc;
 }
 
 // Why no table of the keyspace `ks` can have PITR, or nullopt if its tables
@@ -272,6 +282,37 @@ static future<std::optional<sstring>> find_enabled(cql3::query_processor& qp, co
         return make_ready_future<stop_iteration>(stop_iteration(table.has_value()));
     });
     co_return table;
+}
+
+static std::optional<sstring> stored_directory(const std::map<sstring, sstring>& cluster_configs) {
+    auto it = cluster_configs.find(sstring(db::cluster_config_registry::option_name::continuous_backup_directory));
+    return it != cluster_configs.end() ? std::make_optional(it->second) : std::nullopt;
+}
+
+// For example, mycluster-2027-01-02T0412Z-7f3a9c12. The name of the cluster and
+// the time are there for an administrator who needs to find the backup of a lost
+// cluster. The random part is there because clusters that were created together
+// by one script may have the same name. The name of the cluster can be any
+// string, so replace what isn't usual in names of objects.
+static sstring new_directory(std::string_view cluster_name) {
+    std::string name(cluster_name.substr(0, 64));
+    std::ranges::replace_if(name, [] (unsigned char c) { return !std::isalnum(c) && c != '-' && c != '_'; }, '_');
+    const auto now = std::chrono::floor<std::chrono::minutes>(std::chrono::system_clock::now());
+    return fmt::format("{}-{:%Y-%m-%dT%H%M}Z-{:08x}", name, now, uint32_t(utils::make_random_uuid().get_least_significant_bits()));
+}
+
+future<> create_directory(cql3::query_processor& qp, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    if (stored_directory(co_await read_cluster_configs(qp))) {
+        co_return;
+    }
+    static thread_local service::client_state cs(service::client_state::internal_tag{});
+    service::query_state state(cs, empty_service_permit());
+    auto muts = co_await qp.get_mutations_internal(
+            fmt::format("UPDATE system_schema.{} SET configs[?] = ? WHERE cluster_name = ?", db::schema_tables::SCYLLA_CLUSTERS), state, timestamp, {
+                sstring(db::cluster_config_registry::option_name::continuous_backup_directory), new_directory(qp.db().get_config().cluster_name()),
+                sstring(db::schema_tables::CLUSTER_CONFIG_SINGLETON_KEY),
+            });
+    std::ranges::move(muts, std::back_inserter(mutations));
 }
 
 future<> check_new_location(cql3::query_processor& qp, const std::optional<sstring>& location_value) {

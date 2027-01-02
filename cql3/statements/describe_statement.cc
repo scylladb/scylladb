@@ -142,9 +142,14 @@ future<std::map<sstring, sstring>> keyspace_config_options(query_processor& qp, 
 }
 
 future<std::map<sstring, sstring>> cluster_config_options(query_processor& qp) {
-    return read_configs_column(qp,
+    auto configs = co_await read_configs_column(qp,
             format("SELECT configs FROM system_schema.{} WHERE cluster_name = ?", db::schema_tables::SCYLLA_CLUSTERS),
             {sstring(db::schema_tables::CLUSTER_CONFIG_SINGLETON_KEY)});
+    std::erase_if(configs, [] (const auto& config) {
+        const auto* opt = db::cluster_config_registry::find(config.first);
+        return opt && opt->internal;
+    });
+    co_return configs;
 }
 
 std::optional<sstring> get_config_option(const std::map<sstring, sstring>& configs, std::string_view config_name) {

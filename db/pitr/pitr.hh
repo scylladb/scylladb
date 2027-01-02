@@ -23,8 +23,11 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>
 
+#include "mutation/mutation.hh"
+#include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
+#include "utils/chunked_vector.hh"
 
 namespace data_dictionary {
 class database;
@@ -52,6 +55,13 @@ namespace db::pitr {
 // continuous_backup_location, a JSON object such as {"endpoint": "s3_main",
 // "bucket": "backups", "prefix": "cluster1"}. `endpoint` is the name of an
 // entry of object_storage_endpoints; `prefix` may be empty.
+//
+// Several clusters may have the same location, for example a new cluster that
+// replaces one that was lost. So each has a directory of its own there, with
+// the name of the cluster, the time when its location was first set, and a
+// random number. It never changes: the cluster config option
+// continuous_backup_directory. Everything is written only inside it. The
+// functions that read where the backup is add it to `prefix`.
 struct location {
     std::string endpoint;
     std::string bucket;
@@ -93,6 +103,14 @@ void check_location_for_enabling(const std::vector<db::object_storage_endpoint_p
 // calls this, so it reads the schema tables rather than the cluster config
 // cache, which a refresh updates only later.
 future<> check_location_for_enabling(cql3::query_processor& qp);
+
+// The place with this directory in `loc`.
+location in_directory(location loc, std::string_view directory);
+
+// Adds to the mutations of a group0 command, which sets
+// continuous_backup_location, one that sets continuous_backup_directory, unless
+// it was already set.
+future<> create_directory(cql3::query_processor& qp, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 
 // Throws exceptions::invalid_request_exception if continuous_backup_location
 // cannot be set to `location_value`, which must be valid for parse_location(),

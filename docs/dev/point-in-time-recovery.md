@@ -42,6 +42,34 @@ bucket and an optional key prefix. It is parsed by `db::pitr::parse_location()`
 and stored in a canonical form, with the members in a fixed order and without
 an empty prefix.
 
+Several clusters may have the same location. Each writes only to its own
+directory there, `{prefix}/{cluster name}-{creation time}-{random}/`, for
+example `cluster1/mycluster-2027-01-02T0412Z-7f3a9c12/`, so they can't mix their
+backups or overwrite them. The time, in UTC, is when the cluster first set a
+location. The first statement that sets a location chooses the directory, and it
+never changes, so a cluster that removes its location and sets it again
+continues in the same directory. It is stored in the cluster config as
+`continuous_backup_directory`. This option is internal: users can't set it, and
+`DESCRIBE` doesn't show it, because if its output is replayed in another
+cluster, that cluster needs a directory of its own.
+
+Why not refuse a location that another cluster uses, and let the administrator
+choose another prefix? Because a cluster that replaces a lost one is usually
+created by the same scripts, with the same location. It would have no backup
+until somebody notices the error and changes the scripts, in the middle of a
+disaster. Two clusters that set the same location at the same time would also
+not be noticed reliably. The downside of a directory that is chosen
+automatically is that nobody is told about a location that is shared by
+mistake, and that whoever looks for the backup of a lost cluster needs to
+recognize its directory. This is why the name has the cluster's name and the
+time, and not only a random ID. It is still recommended to give each cluster a
+prefix of its own where possible: the directory is then easy to find, and the
+object storage's access policies can separate the clusters.
+
+A cluster that was cloned together with its disks has the same directory as the
+original, so the clone must not have continuous backup enabled: both would write
+to the same place.
+
 In this version the location can be set only for the whole cluster, not for a
 table or a keyspace. The reason is that the commitlogs of all tables are stored
 together: a shard writes the data of all its tables to the same commitlog

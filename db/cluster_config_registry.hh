@@ -91,6 +91,7 @@ inline constexpr std::string_view parquet_max_streamed_row_group_size_in_kb = "p
 inline constexpr std::string_view continuous_backup_enabled = "continuous_backup_enabled";
 inline constexpr std::string_view continuous_backup_retention_seconds = "continuous_backup_retention_seconds";
 inline constexpr std::string_view continuous_backup_location = "continuous_backup_location";
+inline constexpr std::string_view continuous_backup_directory = "continuous_backup_directory";
 
 }
 
@@ -169,6 +170,10 @@ struct option {
     // added later to a feature that has already shipped must leave this empty. The named
     // feature cannot be deprecated while an option names it.
     std::string_view feature = "";
+    // Scylla sets this option by itself, for its own use. ALTER CLUSTER refuses it, as if it
+    // isn't registered, and DESCRIBE doesn't show it, so it isn't copied to another cluster
+    // with the rest of the schema.
+    bool internal = false;
 
     constexpr value_type type() const {
         return static_cast<value_type>(default_value.index());

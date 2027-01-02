@@ -12,7 +12,9 @@
 # These options are Scylla extensions, so all tests are scylla_only.
 #############################################################################
 
+import re
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException, Unauthorized
@@ -242,6 +244,27 @@ def test_retention_longer_than_cluster(cql):
             [warning] = warnings_of(cql.execute(statement.replace('%s', unique_name()) + '86401'))
             assert 'continuous_backup_retention_seconds is 86400 for the whole cluster' in warning
         assert table_configs(cql, ks, table.split('.')[1])['continuous_backup_retention_seconds'] == '86401'
+
+
+# Check that the directory of this cluster in continuous_backup_location is
+# chosen when the location is first set, and never changes, and that users can't
+# set it or see it in DESCRIBE, whose output may be replayed in another cluster.
+def test_backup_directory(cql, location):
+    name = cql.execute('SELECT cluster_name FROM system.local').one().cluster_name
+    directory = cluster_configs(cql)['continuous_backup_directory']
+    name = re.sub('[^A-Za-z0-9_-]', '_', name[:64])
+    created = re.fullmatch(f'{name}-([0-9-]{{10}}T[0-9]{{4}})Z-[0-9a-f]{{8}}', directory).group(1)
+    created = datetime.strptime(created, '%Y-%m-%dT%H%M').replace(tzinfo=timezone.utc)
+    assert timedelta(0) <= datetime.now(timezone.utc) - created < timedelta(days=1)
+    for value in ["'x'", 'null']:
+        with pytest.raises(InvalidRequest, match="Unknown cluster config option 'continuous_backup_directory'"):
+            cql.execute(f'ALTER CLUSTER WITH continuous_backup_directory = {value}')
+    description = ''.join(row.create_statement for row in cql.execute('DESC SCHEMA WITH INTERNALS'))
+    assert 'continuous_backup_location' in description
+    assert 'continuous_backup_directory' not in description
+    cql.execute('ALTER CLUSTER WITH continuous_backup_location = null')
+    cql.execute(f"ALTER CLUSTER WITH continuous_backup_location = '{LOCATION}'")
+    assert cluster_configs(cql)['continuous_backup_directory'] == directory
 
 
 # Check that continuous_backup_location must be a JSON object with a

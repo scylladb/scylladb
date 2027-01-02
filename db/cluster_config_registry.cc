@@ -372,6 +372,15 @@ constexpr std::array registry_options = {
         .custom_canonicalizer = canonicalize_continuous_backup_location,
         .feature = point_in_time_recovery_feature,
     },
+    // Set when continuous_backup_location is set for the first time. See db::pitr::location.
+    option{
+        .name = option_name::continuous_backup_directory,
+        .description = "The directory of this cluster in continuous_backup_location",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view(""),
+        .feature = point_in_time_recovery_feature,
+        .internal = true,
+    },
     option{
         .name = option_name::continuous_backup_enabled,
         .description = "Back up every write of the table continuously, so that it can be restored to any point in time "

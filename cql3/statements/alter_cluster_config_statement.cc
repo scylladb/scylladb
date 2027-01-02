@@ -216,7 +216,11 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
         co_await db::pitr::check_new_endpoints(qp, _value);
     }
 
-    mc.add_mutations(co_await make_mutations(qp, state, mc.write_timestamp()));
+    auto mutations = co_await make_mutations(qp, state, mc.write_timestamp());
+    if (option.name == db::cluster_config_registry::option_name::continuous_backup_location && _value) {
+        co_await db::pitr::create_directory(qp, mutations, mc.write_timestamp());
+    }
+    mc.add_mutations(std::move(mutations));
 
     co_return std::make_tuple(::shared_ptr<event_t>(nullptr), std::move(warnings));
 }
@@ -224,7 +228,7 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
 const db::cluster_config_registry::option&
 alter_cluster_config_statement::validate_option(scope s, std::string_view config_name, const std::optional<sstring>& value) {
     const auto* option = db::cluster_config_registry::find(config_name);
-    if (!option) {
+    if (!option || option->internal) {
         throw exceptions::invalid_request_exception(format("Unknown cluster config option '{}'", config_name));
     }
     if (!db::cluster_config_registry::supports_scope(*option, registry_scope(s))) {
