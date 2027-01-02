@@ -8,13 +8,12 @@ Test RPC compression
 """
 from test.pylib.internal_types import ServerInfo
 from test.pylib.rest_client import ScyllaMetrics
-from test.pylib.util import wait_for_cql_and_get_hosts, unique_name
+from test.pylib.util import unique_name
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.util import new_test_keyspace
+from test.cluster.util import live_update_config, new_test_keyspace
 
 import pytest
 import asyncio
-import time
 import logging
 import random
 from cassandra.cluster import ConsistencyLevel
@@ -24,11 +23,6 @@ import typing
 import functools
 
 logger = logging.getLogger(__name__)
-
-async def live_update_config(manager: ScyllaClusterManager, servers: list[ServerInfo], key: str, value: str):
-    cql = manager.get_cql()
-    hosts = await wait_for_cql_and_get_hosts(cql, servers, deadline = time.time() + 60)
-    await asyncio.gather(*[cql.run_async("UPDATE system.config SET value=%s WHERE name=%s", [value, key], host=host) for host in hosts])
 
 def uncompressed_sent(metrics: list[ScyllaMetrics], algo: str) -> float:
     return sum([m.get("scylla_rpc_compression_bytes_sent", {"algorithm": algo}) for m in metrics])

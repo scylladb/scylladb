@@ -99,6 +99,15 @@ static exceptions::invalid_request_exception write_from_the_past_error(api::time
             oldest ? fmt::format(" The oldest timestamp CDC accepts for this table is {}.", format_timestamp(*oldest)) : ""));
 }
 
+const cdc::topology_description* cdc::metadata::last_vnode_generation() const {
+    for (auto it = _gens.rbegin(); it != _gens.rend(); ++it) {
+        if (it->second) {
+            return &*it->second;
+        }
+    }
+    return nullptr;
+}
+
 cdc::stream_id cdc::metadata::get_vnode_stream(api::timestamp_type ts, dht::token tok) {
     auto now = api::new_timestamp();
     if (ts > now + get_generation_leeway().count()) {
