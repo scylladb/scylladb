@@ -3223,14 +3223,11 @@ struct from_string_visitor {
         return concat_fields(fields, field_len);
     }
     managed_bytes operator()(const vector_type_impl& t) {
-        // FIXME:
-        abort();
-        return managed_bytes();
+        // Reachable from user input: a string literal for a tuple is converted field by field.
+        throw marshal_exception(seastar::format("Cannot parse a string as a value of type {}", t.as_cql3_type()));
     }
-    managed_bytes operator()(const collection_type_impl&) {
-        // FIXME:
-        abort();
-        return managed_bytes();
+    managed_bytes operator()(const collection_type_impl& t) {
+        throw marshal_exception(seastar::format("Cannot parse a string as a value of type {}", t.as_cql3_type()));
     }
 };
 }

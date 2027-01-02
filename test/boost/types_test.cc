@@ -630,6 +630,18 @@ static managed_bytes make_fragmented_managed_bytes(bytes_view data, size_t frag_
     return result;
 }
 
+// The REST API converts a partition key this way, and it can be a frozen collection.
+BOOST_AUTO_TEST_CASE(test_collection_and_vector_from_string) {
+    for (const data_type& t : std::initializer_list<data_type>{
+            list_type_impl::get_instance(int32_type, false),
+            set_type_impl::get_instance(int32_type, false),
+            map_type_impl::get_instance(int32_type, int32_type, false),
+            vector_type_impl::get_instance(int32_type, 1)}) {
+        BOOST_REQUIRE_THROW(t->from_string("1"), marshal_exception);
+        BOOST_REQUIRE_THROW(tuple_type_impl::get_instance({int32_type, t})->from_string("1:2"), marshal_exception);
+    }
+}
+
 // Test that tuple from_string correctly handles an escaped colon (\:) when
 // the backslash and the colon fall in different chunks of a chunked_string.
 // Without correct cross-chunk handling the `:` would be mistaken for a field

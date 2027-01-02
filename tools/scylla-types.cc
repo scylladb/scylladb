@@ -99,7 +99,7 @@ using string_func = void(*)(type_variant, std::vector<sstring>, const bpo::varia
 using operation_func_variant = std::variant<bytes_func, string_func>;
 
 // abstract_type::from_string() is not implemented for collections and
-// vectors, it aborts. Tuples (and UDTs) are supported, as long as their
+// vectors, it throws. Tuples (and UDTs) are supported, as long as their
 // fields are.
 bool can_parse_from_string(const abstract_type& type) {
     const auto& t = type.without_reversed();
