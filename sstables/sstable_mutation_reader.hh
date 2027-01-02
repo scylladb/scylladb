@@ -73,7 +73,7 @@ public:
 
 inline atomic_cell make_atomic_cell(const abstract_type& type,
                                     api::timestamp_type timestamp,
-                                    fragmented_temporary_buffer::view value,
+                                    const fragmented_temporary_buffer::view& value,
                                     gc_clock::duration ttl,
                                     gc_clock::time_point expiration,
                                     atomic_cell::collection_member cm) {
