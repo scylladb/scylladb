@@ -3694,6 +3694,62 @@ SEASTAR_TEST_CASE(test_alter_then_preempted_update_then_memtable_read) {
     });
 }
 
+// A reversed read uses the query's schema only if it is the reverse of the schema the data is stored with.
+SEASTAR_THREAD_TEST_CASE(test_reversed_read_after_schema_change) {
+    simple_schema ss;
+    auto s = ss.schema();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+
+    mutation m(s, ss.make_pkey("pk"));
+    for (auto& ck : ss.make_ckeys(3)) {
+        ss.add_row(m, ck, "value");
+    }
+    ss.add_static_row(m, "static");
+
+    memtable_snapshot_source underlying(s);
+    underlying.apply(m);
+    cache_tracker tracker;
+    row_cache cache(s, snapshot_source([&] { return underlying(); }), tracker);
+    assert_that(cache.make_reader(s, semaphore.make_permit())).produces(m).produces_end_of_stream();
+
+    auto mt = make_lw_shared<replica::memtable>(s);
+    mt->apply(m);
+
+    // The new columns sort first, so every column id differs between the two schemas.
+    auto s2 = schema_builder(s)
+        .with_column(to_bytes("_a"), byte_type)
+        .with_column(to_bytes("_s"), byte_type, column_kind::static_column)
+        .build();
+    auto pr = dht::partition_range::make_singular(m.decorated_key());
+
+    auto check = [&] (schema_ptr query_schema) {
+        auto slice = query::reverse_slice(*query_schema, query_schema->full_slice());
+        auto expected = m;
+        expected.upgrade(query_schema);
+        expected = reverse(std::move(expected));
+        for (const auto& range : {pr, query::full_partition_range}) {
+            assert_that(cache.make_reader(query_schema->make_reversed(), semaphore.make_permit(), range, slice))
+                .produces(expected).produces_end_of_stream();
+            // An empty cache reads from the underlying source.
+            cache_tracker empty_tracker;
+            row_cache empty_cache(cache.schema(), snapshot_source([&] { return underlying(); }), empty_tracker);
+            assert_that(empty_cache.make_reader(query_schema->make_reversed(), semaphore.make_permit(), range, slice))
+                .produces(expected).produces_end_of_stream();
+            // Without mutation_reader::forwarding, the memtable has a separate path for a single partition.
+            assert_that(mt->make_mutation_reader(query_schema->make_reversed(), semaphore.make_permit(), range, slice,
+                    nullptr, streamed_mutation::forwarding::no, mutation_reader::forwarding::no))
+                .produces(expected).produces_end_of_stream();
+        }
+    };
+
+    check(s);
+    check(s2);
+    cache.set_schema(s2);
+    mt->set_schema(s2);
+    check(s);
+    check(s2);
+}
+
 SEASTAR_TEST_CASE(test_cache_update_and_eviction_preserves_monotonicity_of_memtable_readers) {
     // Verifies that memtable readers created before memtable is moved to cache
     // are not affected by eviction in cache after their partition entries were moved to cache.

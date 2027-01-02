@@ -42,8 +42,12 @@ logging::logger clogger("cache");
 using namespace std::chrono_literals;
 using namespace cache;
 
-static schema_ptr to_query_domain(const query::partition_slice& slice, schema_ptr table_domain_schema) {
+static schema_ptr to_query_domain(const query::partition_slice& slice, schema_ptr table_domain_schema, const schema_ptr& query_schema) {
     if (slice.is_reversed()) [[unlikely]] {
+        // Reuse the query's schema: building one for every partition is expensive.
+        if (query_schema->version() == reversed(table_domain_schema->version())) {
+            return query_schema;
+        }
         return table_domain_schema->make_reversed();
     }
     return table_domain_schema;
@@ -51,7 +55,7 @@ static schema_ptr to_query_domain(const query::partition_slice& slice, schema_pt
 
 mutation_reader
 row_cache::create_underlying_reader(read_context& ctx, mutation_source& src, const dht::partition_range& pr) {
-    schema_ptr entry_schema = to_query_domain(ctx.slice(), _schema);
+    schema_ptr entry_schema = to_query_domain(ctx.slice(), _schema, ctx.schema());
     auto reader = src.make_mutation_reader(entry_schema, ctx.permit(), pr, ctx.slice(), ctx.trace_state(), streamed_mutation::forwarding::yes);
     ctx.on_underlying_created();
     return reader;
@@ -1466,9 +1470,9 @@ mutation_reader cache_entry::read(row_cache& rc, std::unique_ptr<read_context> u
 mutation_reader cache_entry::do_read(row_cache& rc, read_context& reader) {
     auto snp = _pe.read(rc._tracker.region(), rc._tracker.cleaner(), &rc._tracker, reader.phase());
     auto ckr = query::clustering_key_filter_ranges::get_ranges(*schema(), reader.native_slice(), _key.key());
-    schema_ptr entry_schema = to_query_domain(reader.slice(), schema());
+    schema_ptr entry_schema = to_query_domain(reader.slice(), schema(), reader.schema());
     auto r = make_cache_mutation_reader(entry_schema, _key, std::move(ckr), rc, reader, std::move(snp));
-    r.upgrade_schema(to_query_domain(reader.slice(), rc.schema()));
+    r.upgrade_schema(to_query_domain(reader.slice(), rc.schema(), reader.schema()));
     r.upgrade_schema(reader.schema());
     return r;
 }
@@ -1477,8 +1481,8 @@ mutation_reader cache_entry::do_read(row_cache& rc, std::unique_ptr<read_context
     auto snp = _pe.read(rc._tracker.region(), rc._tracker.cleaner(), &rc._tracker, unique_ctx->phase());
     auto ckr = query::clustering_key_filter_ranges::get_ranges(*schema(), unique_ctx->native_slice(), _key.key());
     schema_ptr reader_schema = unique_ctx->schema();
-    schema_ptr entry_schema = to_query_domain(unique_ctx->slice(), schema());
-    auto rc_schema = to_query_domain(unique_ctx->slice(), rc.schema());
+    schema_ptr entry_schema = to_query_domain(unique_ctx->slice(), schema(), reader_schema);
+    auto rc_schema = to_query_domain(unique_ctx->slice(), rc.schema(), reader_schema);
     auto r = make_cache_mutation_reader(entry_schema, _key, std::move(ckr), rc, std::move(unique_ctx), std::move(snp));
     r.upgrade_schema(rc_schema);
     r.upgrade_schema(reader_schema);
