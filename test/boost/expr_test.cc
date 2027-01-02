@@ -831,7 +831,7 @@ BOOST_AUTO_TEST_CASE(evaluate_vector_collection_constructor) {
 
 BOOST_AUTO_TEST_CASE(evaluate_vector_collection_constructor_does_not_sort) {
     expression int_vector =
-        make_vector_constructor({make_int_const(3), make_int_const(1), make_int_const(3), make_int_const(1)}, int32_type, 3);
+        make_vector_constructor({make_int_const(3), make_int_const(1), make_int_const(3), make_int_const(1)}, int32_type, 4);
     BOOST_REQUIRE_EQUAL(evaluate(int_vector, evaluation_inputs{}), make_int_vector_raw({3, 1, 3, 1}));
 }
 

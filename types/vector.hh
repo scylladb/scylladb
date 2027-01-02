@@ -57,6 +57,7 @@ public:
         return elements;
     }
 
+    // value_length_if_fixed is the length of the whole vector, not of one element.
     template <std::ranges::forward_range Range>
     static managed_bytes build_value_fragmented(Range&& range, std::optional<size_t> value_length_if_fixed) {
         bool is_fixed_length = value_length_if_fixed.has_value();
@@ -77,6 +78,7 @@ public:
                 size += (size_t)unsigned_vint::serialized_size(view.size_bytes());
             }
         }
+        check_value_length(size, value_length_if_fixed);
 
         auto ret = bytes(bytes::initialized_later(), size);
         auto out = ret.begin();
@@ -94,6 +96,7 @@ public:
         return managed_bytes(ret);
     }
 
+    // value_length_if_fixed is the length of the whole vector, not of one element.
     template <typename RangeOf_bytes>  // also accepts bytes_view
     requires requires (RangeOf_bytes it) { {*std::begin(it)} -> std::convertible_to<bytes_view>; }
     static bytes build_value(RangeOf_bytes&& range, std::optional<size_t> value_length_if_fixed) {
@@ -106,6 +109,7 @@ public:
                 size += (size_t)unsigned_vint::serialized_size(v.size());
             }
         }
+        check_value_length(size, value_length_if_fixed);
 
         auto ret = bytes(bytes::initialized_later(), size);
 
@@ -123,6 +127,13 @@ public:
 private:
     static sstring make_name(data_type type, vector_dimension_t dimension);
 
+    // An empty element is valid for most types, but it would leave a fixed-length vector too
+    // short, and sstables store no length for such a vector, so they would become unreadable.
+    static void check_value_length(size_t size, std::optional<size_t> value_length_if_fixed) {
+        if (value_length_if_fixed && size != *value_length_if_fixed) {
+            throw exceptions::invalid_request_exception("empty values are not supported inside vectors of fixed-length elements");
+        }
+    }
 };
 
 template <FragmentedView View>
