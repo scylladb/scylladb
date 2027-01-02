@@ -62,6 +62,8 @@ public:
                           std::unique_ptr<attributes> attrs,
                           shared_ptr<column_identifier::raw> ttl_change);
 
+    const std::optional<cf_prop_defs>& properties() const { return _properties; }
+
     virtual uint32_t get_bound_terms() const override;
     virtual future<> check_access(query_processor& qp, const service::client_state& state) const override;
     virtual std::unique_ptr<prepared_statement> prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) override;
