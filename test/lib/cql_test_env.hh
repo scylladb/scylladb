@@ -156,6 +156,9 @@ public:
     // disengaged, the environment variable SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT
     // decides. See sstables::test_sstable_data_format_default_from_env().
     std::optional<sstring> test_sstable_data_format_default;
+    // Clear to get the raw `bounce` result back instead, for tests that want to
+    // observe or follow the bounce themselves.
+    bool follow_shard_bounces = true;
 
     std::optional<db_clock::duration> batchlog_replay_timeout;
     std::chrono::milliseconds batchlog_delay = std::chrono::milliseconds(0);
