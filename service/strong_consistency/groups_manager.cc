@@ -36,6 +36,7 @@
 #include "utils/exceptions.hh"
 #include "utils/on_internal_error.hh"
 #include <seastar/core/lowres_clock.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/as_future.hh>
@@ -68,6 +69,11 @@ static constexpr auto group_teardown_timeout = std::chrono::seconds(60);
 static constexpr size_t max_leadership_gains = 3;
 static constexpr auto leadership_gains_window = std::chrono::minutes(1);
 static constexpr auto priority_members_hold = std::chrono::minutes(5);
+
+// How long a booting node waits for the majority of a group to show up before it stops
+// waiting for the group. The raft failure detector pings every 100ms, so live peers show
+// up well within it.
+static constexpr auto live_majority_timeout = std::chrono::seconds(5);
 
 static raft::server_id to_server_id(host_id host_id) {
     return raft::server_id{host_id.uuid()};
@@ -690,6 +696,7 @@ future<> groups_manager::wait_for_table_leaders(table_id table, lowres_clock::ti
 
 future<> groups_manager::catch_up_with_leaders(abort_source& as) {
     size_t failed = 0;
+    size_t skipped = 0;
     co_await coroutine::parallel_for_each(_raft_groups, [&] (auto& entry) -> future<> {
         auto& [id, state] = entry;
         // The holder also pins the entry: its erase waits for the gate.
@@ -707,23 +714,59 @@ future<> groups_manager::catch_up_with_leaders(abort_source& as) {
             ++failed;
             co_return;
         }
-        if (!co_await catch_up_with_leader(id, raft_server(state, std::move(*h)), as)) {
+        const auto srv = raft_server(state, std::move(*h));
+        // A non-voter doesn't count for a commit. A pending replica is one. Its migration waits
+        // for it to catch up at a later stage, sc_snapshot_transfer. Raft elects only a replica
+        // which holds all committed entries, so a leader has nothing to catch up.
+        if (!srv.server().get_configuration().can_vote(srv.server().id()) || srv.server().is_leader()) {
+            co_return;
+        }
+        // Such a group takes no writes, so there is nothing to keep available.
+        if (co_await lacks_live_majority(srv, as)) {
+            logger.debug("catch_up_with_leaders(): the raft group of group id {} has no live majority, skipping it", id);
+            ++skipped;
+            co_return;
+        }
+        if (!co_await catch_up_with_leader(id, srv, as)) {
             ++failed;
         }
     });
     if (failed) {
         logger.info("catch_up_with_leaders(): {} raft groups failed to catch up with their leaders", failed);
     }
+    if (skipped) {
+        logger.info("catch_up_with_leaders(): skipped {} raft groups without a live majority", skipped);
+    }
+}
+
+static bool has_live_majority(const raft::configuration& config, raft::failure_detector& fd) {
+    const auto check = [&fd] (const raft::config_member_set& members) {
+        const size_t live = std::ranges::count_if(members, [&fd] (const raft::config_member& m) {
+            return m.can_vote == raft::is_voter::yes && fd.is_alive(m.addr.id);
+        });
+        return live > raft::configuration::voter_count(members) / 2;
+    };
+    return check(config.current) && (!config.is_joint() || check(config.previous));
+}
+
+future<bool> groups_manager::lacks_live_majority(const raft_server& srv, abort_source& as) {
+    const auto fd = _raft_gr.failure_detector();
+    const auto deadline = lowres_clock::now() + live_majority_timeout;
+    while (!as.abort_requested() && !has_live_majority(srv.server().get_configuration(), *fd)) {
+        if (lowres_clock::now() >= deadline) {
+            co_return true;
+        }
+        try {
+            co_await sleep_abortable(100ms, as);
+        } catch (const sleep_aborted&) {
+            // The loop condition ends the wait.
+        }
+    }
+    co_return false;
 }
 
 future<bool> groups_manager::catch_up_with_leader(raft::group_id id, const raft_server& srv, abort_source& as) {
     auto& server = srv.server();
-    // A non-voter doesn't count for a commit. A pending replica is one. Its migration waits
-    // for it to catch up at a later stage, sc_snapshot_transfer. Raft elects only a replica
-    // which holds all committed entries, so a leader has nothing to catch up.
-    if (!server.get_configuration().can_vote(server.id()) || server.is_leader()) {
-        co_return true;
-    }
     if (const auto leader = server.current_leader()) {
         logger.debug("catch_up_with_leaders(): the raft group of group id {} catches up with its leader {}", id, leader);
     } else {

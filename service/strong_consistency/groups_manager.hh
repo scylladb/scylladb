@@ -302,6 +302,11 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // or (re)started. Unlike acquire_server(), doesn't wait for a start.
     static std::optional<raft_server> try_acquire_server(raft_group_state& state);
 
+    // Tells whether the group has too few live voters to elect a leader or commit. A node
+    // which has just booted sees its peers as dead until it has pinged them, so gives them
+    // a few seconds to show up. Returns false if `as` fires first.
+    future<bool> lacks_live_majority(const raft_server& srv, abort_source& as);
+
     // Returns false if the group didn't catch up. A group whose server stopped, e.g.
     // because it's being deleted, needs no catch-up, so it returns true.
     future<bool> catch_up_with_leader(raft::group_id group_id, const raft_server& srv, abort_source& as);
@@ -421,8 +426,9 @@ public:
     future<> wait_for_table_leaders(table_id table, lowres_clock::time_point timeout);
 
     // Runs a read barrier in each group in which this replica is a voting follower. Waits
-    // for a group which is still starting. Logs a failure instead of returning it; a group
-    // which doesn't start before `as` fires counts as one.
+    // for a group which is still starting. Skips a group without a live majority. Logs
+    // a failure instead of returning it; a group which doesn't start before `as` fires
+    // counts as one.
     future<> catch_up_with_leaders(abort_source& as);
 
     // Called by tablet cleanup, the point at which a replica has definitively left the
