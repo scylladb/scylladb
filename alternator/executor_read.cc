@@ -46,6 +46,7 @@
 #include "audit/audit.hh"
 #include <seastar/core/abort_on_expiry.hh>
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/semaphore.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <boost/range/algorithm/find_end.hpp>
 #include <charconv>
@@ -2852,27 +2853,74 @@ future<executor::request_return_type> executor::search_vectors(client_state& cli
     co_return rjson::print(std::move(response));
 }
 
-// Converts a multi-row selection result to JSON compatible with DynamoDB.
-// For each row, this method calls item_callback, which takes the size of
-// the item as the parameter.
-static future<std::vector<rjson::value>> describe_multi_item(schema_ptr schema,
+// DynamoDB's limit on the total size of the items in a BatchGetItem response.
+static constexpr uint64_t batch_get_item_max_response_size = 16 * 1024 * 1024;
+// DynamoDB allows 100 keys in a batch, so such batches are read fully in parallel.
+static constexpr size_t batch_get_item_max_parallel_reads = 100;
+
+// Shared by all the reads of one BatchGetItem request, which can outlive it if it fails.
+struct batch_get_item_budget {
+    semaphore parallel_reads{batch_get_item_max_parallel_reads};
+    uint64_t used = 0;
+    bool exhausted = false;
+
+    // The first item always fits, so that the client can make progress.
+    bool try_consume(uint64_t size) {
+        exhausted = exhausted || (used > 0 && used + size > batch_get_item_max_response_size);
+        if (!exhausted) {
+            used += size;
+        }
+        return !exhausted;
+    }
+};
+
+// The items read from one partition. If the response became full, the key
+// first_unprocessed and the requested keys after it were not returned.
+struct batch_get_item_partition {
+    std::vector<rjson::value> items;
+    std::optional<clustering_key> first_unprocessed;
+};
+
+static clustering_key get_clustering_key(const schema& schema, const cql3::selection::selection& selection, const std::vector<managed_bytes_opt>& result_row) {
+    std::vector<managed_bytes> exploded;
+    for (const column_definition& cdef : schema.clustering_key_columns()) {
+        const auto& cell = result_row[selection.index_of(cdef)];
+        if (!cell) {
+            break;
+        }
+        exploded.push_back(*cell);
+    }
+    return clustering_key::from_exploded(schema, exploded);
+}
+
+// Converts a multi-row selection result to JSON compatible with DynamoDB, until
+// the budget is exhausted. Calls item_callback with the size of each returned item.
+static future<batch_get_item_partition> describe_multi_item(schema_ptr schema,
         const query::partition_slice&& slice,
         shared_ptr<cql3::selection::selection> selection,
         foreign_ptr<lw_shared_ptr<query::result>> query_result,
         shared_ptr<const std::optional<attrs_to_get>> attrs_to_get,
-        noncopyable_function<void(uint64_t)> item_callback) {
+        noncopyable_function<void(uint64_t)> item_callback,
+        lw_shared_ptr<batch_get_item_budget> budget,
+        semaphore_units<> units) {
     cql3::selection::result_set_builder builder(*selection, gc_clock::now());
     query::result_view::consume(*query_result, slice, cql3::selection::result_set_builder::visitor(builder, *schema, *selection));
     auto result_set = builder.build();
-    std::vector<rjson::value> ret;
+    batch_get_item_partition ret;
     for (auto& result_row : result_set->rows()) {
         rjson::value item = rjson::empty_object();
         uint64_t item_length_in_bytes = 0;
-        describe_single_item(*selection, result_row, *attrs_to_get, item, &item_length_in_bytes);
+        if (!budget->exhausted) {
+            describe_single_item(*selection, result_row, *attrs_to_get, item, &item_length_in_bytes);
+        }
+        if (!budget->try_consume(item_length_in_bytes)) {
+            ret.first_unprocessed = get_clustering_key(*schema, *selection, result_row);
+            break;
+        }
         if (item_callback) {
             item_callback(item_length_in_bytes);
         }
-        ret.push_back(std::move(item));
+        ret.items.push_back(std::move(item));
         co_await coroutine::maybe_yield();
     }
     co_return ret;
@@ -2964,11 +3012,8 @@ future<executor::request_return_type> executor::get_item(client_state& client_st
 }
 
 future<executor::request_return_type> executor::batch_get_item(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
-    // FIXME: In this implementation, an unbounded batch size can cause
-    // unbounded response JSON object to be buffered in memory, unbounded
-    // parallelism of the requests, and unbounded amount of non-preemptable
-    // work in the following loops. So we should limit the batch size, and/or
-    // the response size, as DynamoDB does.
+    // FIXME: limit the number of keys, as DynamoDB does: the parsing loop below and the
+    // loop in add_unprocessed_keys do an unbounded amount of non-preemptable work.
     _stats.api_operations.batch_get_item++;
     rjson::value& request_items = request["RequestItems"];
     if (request_items.MemberCount() == 0) {
@@ -3036,9 +3081,12 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
 
     _stats.api_operations.batch_get_item_batch_total += batch_size;
     _stats.api_operations.batch_get_item_histogram.add(batch_size);
-    // If we got here, all "requests" are valid, so let's start the
-    // requests for the different partitions all in parallel.
-    using batch_get_item_result = service::storage_proxy::result<std::vector<rjson::value>>;
+    // If we got here, all "requests" are valid, so let's start the requests
+    // for the different partitions in parallel, until the response is full.
+    using batch_get_item_result = service::storage_proxy::result<batch_get_item_partition>;
+    auto budget = make_lw_shared<batch_get_item_budget>();
+    // One deadline for all the reads, also for those which wait for others to finish.
+    const auto timeout = executor::default_timeout();
     std::vector<future<batch_get_item_result>> response_futures;
     std::vector<uint64_t> consumed_rcu_half_units_per_table(requests.size());
     for (size_t i = 0; i < requests.size(); i++) {
@@ -3048,6 +3096,11 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
         per_table_stats->api_operations.batch_get_item_batch_total += rs.item_count;
         per_table_stats->api_operations.batch_get_item_histogram.add(rs.item_count);
         for (const auto& [pk, cks] : rs.requests) {
+            auto units = co_await get_units(budget->parallel_reads, 1);
+            if (budget->exhausted) {
+                response_futures.push_back(make_ready_future<batch_get_item_result>(batch_get_item_partition{.first_unprocessed = cks.begin()->first}));
+                continue;
+            }
             dht::partition_range_vector partition_ranges{dht::partition_range(dht::decorate_key(*rs.schema, pk))};
             std::vector<query::clustering_range> bounds;
             if (rs.schema->clustering_key_size() == 0) {
@@ -3074,14 +3127,16 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
             };
             future<batch_get_item_result> f = 
                     _proxy.query_result(rs.schema, std::move(command), std::move(partition_ranges), rs.cl,
-                        service::storage_proxy::coordinator_query_options(executor::default_timeout(), permit, client_state, trace_state)).then(
-                    [schema = rs.schema, partition_slice = std::move(partition_slice), selection = std::move(selection), attrs_to_get = rs.attrs_to_get, item_callback = std::move(item_callback)] (service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr) mutable -> future<batch_get_item_result> {
+                        service::storage_proxy::coordinator_query_options(timeout, permit, client_state, trace_state)).then(
+                    [schema = rs.schema, partition_slice = std::move(partition_slice), selection = std::move(selection), attrs_to_get = rs.attrs_to_get, item_callback = std::move(item_callback),
+                            budget, units = std::move(units)] (service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr) mutable -> future<batch_get_item_result> {
                 if (!rqr) {
                     return make_ready_future<batch_get_item_result>(std::move(rqr).as_failure());
                 }
                 auto qr = std::move(rqr).assume_value();
                 utils::get_local_injector().inject("alternator_batch_get_item", [] { throw std::runtime_error("batch_get_item injection"); });
-                return describe_multi_item(std::move(schema), std::move(partition_slice), std::move(selection), std::move(qr.query_result), std::move(attrs_to_get), std::move(item_callback)).then([] (std::vector<rjson::value> result) {
+                return describe_multi_item(std::move(schema), std::move(partition_slice), std::move(selection), std::move(qr.query_result), std::move(attrs_to_get), std::move(item_callback),
+                        budget, std::move(units)).then([] (batch_get_item_partition result) {
                     return make_ready_future<batch_get_item_result>(std::move(result));
                 });
             });
@@ -3104,8 +3159,8 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
     auto fut_it = response_futures.begin();
     rjson::value consumed_capacity = rjson::empty_array();
     auto add_unprocessed_keys = [&] (const std::string& table, const auto& cks) {
-        // Read failed on item represented by `cks` key(s), we need to add it to UnprocessedKeys field in reply object.
-        // We create `UnprocessedKeys` object on first failure - multiple items might fail for the same BatchGetItem call.
+        // The items of the `cks` key(s) are not returned (the read failed, or the response is full), so add the keys to
+        // the UnprocessedKeys field in the reply object. We create the table's entry there when we add its first key.
         if (!response["UnprocessedKeys"].HasMember(table)) {
             // Add the table's entry in UnprocessedKeys. Need to copy all the table's parameters from the request except the
             // Keys field, which we start empty and then build below.
@@ -3121,7 +3176,8 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
             rjson::add_with_string_name(unprocessed_item, "Keys", rjson::empty_array());
         }
         for (auto& ck : cks) {
-            rjson::push_back(response["UnprocessedKeys"][table]["Keys"], std::move(*ck.second));
+            // Copied, because the request may still be audited below.
+            rjson::push_back(response["UnprocessedKeys"][table]["Keys"], rjson::copy(*ck.second));
         }
     };
     for (size_t i = 0; i < requests.size(); i++) {
@@ -3149,13 +3205,16 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
                     add_unprocessed_keys(table, cks);
                     continue;
                 }
-                std::vector<rjson::value> results = std::move(result).assume_value();
+                batch_get_item_partition results = std::move(result).assume_value();
                 some_succeeded = true;
                 if (!response["Responses"].HasMember(table)) {
                     rjson::add_with_string_name(response["Responses"], table, rjson::empty_array());
                 }
-                for (rjson::value& json : results) {
+                for (rjson::value& json : results.items) {
                     rjson::push_back(response["Responses"][table], std::move(json));
+                }
+                if (results.first_unprocessed) {
+                    add_unprocessed_keys(table, std::ranges::subrange(cks.lower_bound(*results.first_unprocessed), cks.end()));
                 }
             } catch(...) {
                 eptr = std::current_exception();

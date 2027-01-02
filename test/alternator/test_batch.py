@@ -578,6 +578,82 @@ def test_batch_get_item_large(test_table_sn):
     assert multiset(responses) == multiset(
         [{'p': p, 'c': i, 'content': long_content} for i in range(count)])
 
+# Write items with the given (table, key) pairs, and check that BatchGetItem returns
+# each once, up to 16 MB in a response. Returns the total consumed capacity.
+def check_batch_get_item_response_size_limit(keys, content, missing=[]):
+    to_read = {}
+    for table, key in keys + missing:
+        to_read.setdefault(table.name, {'Keys': [], 'ConsistentRead': True})['Keys'].append(key)
+    for table in {table.name: table for table, _ in keys}.values():
+        with table.batch_writer() as batch:
+            for t, key in keys:
+                if t.name == table.name:
+                    batch.put_item(Item={**key, 'content': content})
+    client = keys[0][0].meta.client
+    found = []
+    capacity = 0
+    while to_read:
+        reply = client.batch_get_item(RequestItems=to_read, ReturnConsumedCapacity='TOTAL')
+        items = [(name, item) for name, items in reply['Responses'].items() for item in items]
+        assert len(items) * len(content) <= 16 * 1024 * 1024
+        # Compared apart from the keys, so a failure doesn't print huge strings
+        content_ok = all(item['content'] == content for _, item in items)
+        assert content_ok
+        found += [(name, item['p'], item.get('c')) for name, item in items]
+        capacity += sum(c['CapacityUnits'] for c in reply['ConsumedCapacity'])
+        # Without progress in each reply, this loop could be infinite
+        key_count = lambda request: sum(len(r['Keys']) for r in request.values())
+        assert key_count(reply['UnprocessedKeys']) < key_count(to_read)
+        to_read = reply['UnprocessedKeys']
+    assert sorted(found) == sorted((table.name, key['p'], key.get('c')) for table, key in keys)
+    return capacity
+
+# Delete the big items, so they don't slow down or break scans of the shared tables in other tests
+def delete_items(keys):
+    for table, key in keys:
+        table.delete_item(Key=key)
+
+# Capacity consumed by a consistent read of one item
+def item_capacity(table, key):
+    return table.get_item(Key=key, ConsistentRead=True, ReturnConsumedCapacity='TOTAL')['ConsumedCapacity']['CapacityUnits']
+
+# A BatchGetItem response has up to 16 MB of items, the rest is in UnprocessedKeys.
+# Here all are in one partition, read with one query. Reproduces SCYLLADB-7569, #5944.
+def test_batch_get_item_response_size_limit_one_partition(test_table_sn):
+    p = random_string()
+    keys = [(test_table_sn, {'p': p, 'c': 2 * i}) for i in range(50)]
+    # Keys before, between and after the existing ones
+    missing = [(test_table_sn, {'p': p, 'c': c}) for c in [-1, 1, 49, 97, 99]]
+    try:
+        capacity = check_batch_get_item_response_size_limit(keys, 'x' * 380_000, missing)
+        # Items not returned consume nothing. In DynamoDB, a missing key consumes 1.
+        expected = len(keys) * item_capacity(*keys[0])
+        assert expected <= capacity <= expected + len(missing)
+    finally:
+        delete_items(keys)
+
+# The same with each item in a different partition, and in two tables: the
+# limit is for the whole response. Reproduces SCYLLADB-7569, #5944.
+def test_batch_get_item_response_size_limit_two_tables(test_table_sn, test_table_s):
+    p = random_string()
+    keys1 = [(test_table_sn, {'p': p + str(i), 'c': i}) for i in range(25)]
+    keys2 = [(test_table_s, {'p': p + str(i)}) for i in range(25)]
+    try:
+        capacity = check_batch_get_item_response_size_limit(keys1 + keys2, 'x' * 380_000)
+        assert capacity == 25 * item_capacity(*keys1[0]) + 25 * item_capacity(*keys2[0])
+    finally:
+        delete_items(keys1 + keys2)
+
+# The same with more keys than DynamoDB's limit of 100, which Alternator accepts
+# but does not read all in parallel.
+def test_batch_get_item_response_size_limit_many_keys(scylla_only, test_table_sn):
+    p = random_string()
+    keys = [(test_table_sn, {'p': p + str(i), 'c': i}) for i in range(250)]
+    try:
+        check_batch_get_item_response_size_limit(keys, 'x' * 100_000)
+    finally:
+        delete_items(keys)
+
 # Test for checking that returning partial results as UnprocessedKeys
 # is properly handled. This test relies on error injection available
 # only in Scylla compiled with appropriate flags (present in dev/debug/sanitize
