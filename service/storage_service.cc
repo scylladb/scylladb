@@ -7070,21 +7070,26 @@ future<> storage_service::set_tablet_balancing_enabled(bool enabled, std::option
 
     while (true) {
         group0_guard guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});
-        utils::chunked_vector<canonical_mutation> updates;
+        group0_update_collector updates;
 
-        updates.push_back(canonical_mutation(
+        updates.emplace_back(canonical_mutation(
                 topology_mutation_builder(guard.write_timestamp())
                      .set_tablet_balancing_enabled(enabled)
+                     .set_version(_topology_state_machine._topology.version + 1)
                      .build()));
+
+        if (!enabled) {
+            co_await add_resize_decision_revocations(updates, guard);
+        }
 
         if (!enabled
                 && _feature_service.topology_noop_request && _feature_service.topology_global_request_queue) {
             request_id = guard.new_group0_state_id();
-            updates.push_back(canonical_mutation(
+            updates.emplace_back(canonical_mutation(
                 topology_mutation_builder(guard.write_timestamp())
                     .queue_global_topology_request_id(request_id)
                     .build()));
-            updates.push_back(canonical_mutation(
+            updates.emplace_back(canonical_mutation(
                 topology_request_tracking_mutation_builder(request_id, _feature_service.topology_requests_type_column)
                     .set("done", false)
                     .set("request_type", global_topology_request::noop_request)
@@ -7092,7 +7097,7 @@ future<> storage_service::set_tablet_balancing_enabled(bool enabled, std::option
         }
 
         rtlogger.info("{}", reason);
-        topology_change change{std::move(updates)};
+        topology_change change{co_await updates.collect()};
         group0_command g0_cmd = _group0->client().prepare_command(std::move(change), guard, reason);
         try {
             co_await _group0->client().add_entry(std::move(g0_cmd), std::move(guard), _group0_as, raft_timeout{});
@@ -7136,6 +7141,22 @@ future<> storage_service::set_tablet_balancing_enabled(bool enabled, std::option
     }
 }
 
+future<> storage_service::add_resize_decision_revocations(group0_update_collector& updates, const group0_guard& guard) {
+    auto tm = get_token_metadata_ptr();
+    for (auto&& [table, tables] : tm->tablets().all_table_groups()) {
+        const auto& decision = tm->tablets().get_tablet_map(table).resize_decision();
+        if (decision.split_or_merge()) {
+            locator::resize_decision revoked;
+            revoked.sequence_number = decision.next_sequence_number();
+            updates.add_small(replica::tablet_mutation_builder(guard.write_timestamp(), table)
+                    .set_resize_decision(std::move(revoked), _feature_service)
+                    .build());
+            rtlogger.info("Revoking resize decision of type {} for table {}", decision.type_name(), table);
+        }
+        co_await coroutine::maybe_yield();
+    }
+}
+
 future<> storage_service::set_tablet_resize_enabled(bool enabled) {
     auto holder = _async_gate.hold();
 
@@ -7164,19 +7185,7 @@ future<> storage_service::set_tablet_resize_enabled(bool enabled) {
         // The load balancer makes no resize decisions while resize is disabled, so revoking
         // the pending ones together with disabling keeps every table at its current tablet count.
         if (!enabled) {
-            auto tm = get_token_metadata_ptr();
-            for (auto&& [table, tables] : tm->tablets().all_table_groups()) {
-                const auto& decision = tm->tablets().get_tablet_map(table).resize_decision();
-                if (decision.split_or_merge()) {
-                    locator::resize_decision revoked;
-                    revoked.sequence_number = decision.next_sequence_number();
-                    updates.add_small(replica::tablet_mutation_builder(guard.write_timestamp(), table)
-                            .set_resize_decision(std::move(revoked), _feature_service)
-                            .build());
-                    rtlogger.info("Revoking resize decision of type {} for table {}", decision.type_name(), table);
-                }
-                co_await coroutine::maybe_yield();
-            }
+            co_await add_resize_decision_revocations(updates, guard);
         }
 
         if (co_await exec_tablet_update(std::move(guard), std::move(updates), reason)) {

@@ -3173,7 +3173,7 @@
                "parameters":[
                   {
                      "name":"enabled",
-                     "description":"When set to false, tablet load balancing is disabled",
+                     "description":"When set to false, tablet load balancing is disabled, and the tablet splits and merges which are in progress are cancelled",
                      "required":true,
                      "allowMultiple":false,
                      "type":"boolean",
