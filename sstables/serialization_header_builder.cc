@@ -53,7 +53,7 @@ serialization_header make_serialization_header(const schema& s, const encoding_s
         header.clustering_key_types_names.elements.push_back(std::move(ck_type_name));
     }
 
-    for (const auto& column : s.v3().all_columns()) {
+    for (const auto& column : s.v3_all_columns()) {
         serialization_header::column_desc cd;
         cd.name = to_bytes_array_vint_size(column.name());
         cd.type_name = to_bytes_array_vint_size(column.type->name());
