@@ -19,11 +19,9 @@ namespace sstables {
 class sstable_directory;
 }
 
-namespace replica {
-class reshard_shard_descriptor;
-}
-
 namespace compaction {
+
+class reshard_coordinator;
 
 using current_task_type = tasks::task_manager::task_ptr;
 
@@ -128,9 +126,8 @@ public:
     // The shared sstables are resharded, and so are those that need cleanup if owned_ranges_ptr is set.
     future<tasks::task_manager::task_ptr> start_table_resharding_compaction(sharded<sstables::sstable_directory>& dir, sharded<replica::database>& db, std::string keyspace, std::string table, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr owned_ranges_ptr, bool vnodes_resharding, tasks::task_info parent_info);
 
-    // Starts a reshard of the sstables that destinations assigns to this shard.
-    // The sstables are moved out of this shard's entry of destinations.
-    future<tasks::task_manager::task_ptr> start_shard_resharding_compaction(sharded<sstables::sstable_directory>& dir, replica::database& db, std::string keyspace, std::string table, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr local_owned_ranges_ptr, bool vnodes_resharding, std::vector<replica::reshard_shard_descriptor>& destinations, tasks::task_info parent_info);
+    // Starts a reshard of the jobs that the coordinator hands out to this shard, until none are left.
+    future<tasks::task_manager::task_ptr> start_shard_resharding_compaction(sharded<sstables::sstable_directory>& dir, replica::database& db, std::string keyspace, std::string table, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr local_owned_ranges_ptr, bool vnodes_resharding, reshard_coordinator& coordinator, tasks::task_info parent_info);
 };
 
 } // namespace compaction
