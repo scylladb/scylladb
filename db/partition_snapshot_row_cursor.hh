@@ -759,6 +759,16 @@ public:
         }
     }
 
+    // Clears the flush-unread mark in every version of the current row.
+    void clear_flush_unread() const {
+        for (auto&& v : _current_row) {
+            // Don't dirty the entry on every hit.
+            if (v.it->flush_unread()) [[unlikely]] {
+                v.it->set_flush_unread(false);
+            }
+        }
+    }
+
     // Position of the cursor in the cursor schema domain.
     // Can be called when cursor is pointing at a row, even when invalid, or when valid.
     position_in_partition_view position() const {
