@@ -897,20 +897,21 @@ class ScyllaCluster:
         self._check_success_expected("decommission", details, server.log_filename, expected_error)
 
     @cluster_op(timeout=None)
-    async def _rebuild_node(self, server_id: ServerNum, expected_error: str | None) -> None:
+    async def _rebuild_node(self, server_id: ServerNum, expected_error: str | None,
+                            source_dc: str | None = None, force: bool = False) -> None:
         """Run rebuild node on Scylla REST API for a specified server."""
 
-        self.logger.info("rebuild_node %s", server_id)
+        self.logger.info("rebuild_node %s source_dc=%s force=%s", server_id, source_dc, force)
         assert server_id in self.running, "Can't rebuild not running node"
         server = self.running[server_id]
         details = f"server: {server}"
         try:
-            await self.api.rebuild_node(server.ip_addr, timeout=ScyllaServer.TOPOLOGY_TIMEOUT)
+            await self.api.rebuild_node(server.ip_addr, timeout=ScyllaServer.TOPOLOGY_TIMEOUT,
+                                        source_dc=source_dc, force=force)
         except (RuntimeError, HTTPError) as exc:
             self._check_failure_expected("rebuild", details, server.log_filename, exc, expected_error)
             return
         self._check_success_expected("rebuild", details, server.log_filename, expected_error)
-        await self._server_stop(server_id, gracefully=True)
 
     def _check_failure_expected(self,
                                 request: str,
@@ -1780,12 +1781,17 @@ class ScyllaCluster:
 
     async def rebuild_node(self,
                            server_id: ServerNum,
+                           source_dc: str | None = None,
+                           force: bool = False,
                            expected_error: str | None = None,
                            timeout: float | None = ScyllaServer.TOPOLOGY_TIMEOUT) -> None:
         """Tell a node to rebuild with Scylla REST API."""
 
+        if expected_error is not None:
+            self.ignore_log_patterns.append(re.escape(expected_error))
         async with asyncio.timeout(timeout):
-            await self._rebuild_node(server_id, expected_error=expected_error)
+            await self._rebuild_node(server_id, expected_error=expected_error,
+                                     source_dc=source_dc, force=force)
         self._driver_update()
 
     async def wait_for_host_known(self,
