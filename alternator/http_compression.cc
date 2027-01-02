@@ -286,7 +286,8 @@ body_writer compress(response_compressor::compression_type ct, const db::config&
 }
 
 future<std::unique_ptr<http::reply>> response_compressor::generate_reply(std::unique_ptr<http::reply> rep, sstring accept_encoding, std::optional<std::string_view> content_type, body_writer&& body_writer) {
-    response_compressor::compression_type ct = find_compression(accept_encoding, std::numeric_limits<size_t>::max());
+    // The size isn't known, but is large. The maximum of uint32_t is the threshold of a disabled compression.
+    response_compressor::compression_type ct = find_compression(accept_encoding, std::numeric_limits<uint32_t>::max() - 1);
     if (ct != response_compressor::compression_type::none) {
         rep->add_header("Content-Encoding", get_encoding_name(ct));
         rep->write_body(content_type, compress(ct, cfg, std::move(body_writer)));

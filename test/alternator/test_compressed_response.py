@@ -423,7 +423,7 @@ def test_set_compression_options(dynamodb, test_table_s, scylla_only, encoding):
     # Helper to check expected response compression with given thresholds
     def check_response_with_threshold(gzip_level, threshold, should_be_compressed):
         with server_response_compression(dynamodb, compression_threshold=threshold, compression_level=gzip_level):
-                response = test_table_s.get_item(Key={'p': p})
+                response = test_table_s.get_item(Key={'p': p}, ConsistentRead=True)
                 assert response['Item']['x'] == compressible_data
                 assert_context = f"with options {(gzip_level, threshold)}"
                 if should_be_compressed is None:
@@ -445,3 +445,16 @@ def test_set_compression_options(dynamodb, test_table_s, scylla_only, encoding):
             high = check_response_with_threshold(gzip_level=9, threshold=response_length, should_be_compressed=encoding)
             assert lo > high  # higher compression level should give smaller response
             assert lo >= mid >= high  # auto level should be between low and high
+
+            # A large Query response is streamed. It isn't compressed either if compression is disabled.
+            test_table_s.put_item(Item={'p': p, 'x': 'ABC' * 50000})
+            for level, compressed in ((0, None), (1, encoding)):
+                with server_response_compression(dynamodb, compression_threshold=1, compression_level=level):
+                    response = test_table_s.query(KeyConditionExpression='p = :p', ExpressionAttributeValues={':p': p}, ConsistentRead=True)
+                    assert response['Items'] == [{'p': p, 'x': 'ABC' * 50000}]
+                    assert response.get('WasCompressed') == compressed
+
+            # The same for a large GetItem response.
+            compressible_data = 'ABC' * 50000
+            check_response_with_threshold(gzip_level=0, threshold=1, should_be_compressed=None)
+            check_response_with_threshold(gzip_level=1, threshold=1, should_be_compressed=encoding)
