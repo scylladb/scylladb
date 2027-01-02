@@ -12,6 +12,7 @@
 
 import pytest
 import re
+import struct
 from .util import new_test_table, new_type, user_type
 from cassandra.protocol import InvalidRequest
 from cassandra.query import UNSET_VALUE, SimpleStatement
@@ -544,6 +545,15 @@ def test_multi_column_relation_tuples_null_check(cql, test_keyspace):
          with pytest.raises(InvalidRequest, match='Invalid null value (in condition for column|for d in tuple)'):
                 cql.execute(f'SELECT * FROM {table} WHERE a = 0 AND (b, c, d) IN ((1, 2, 3), (2, 1, null))')      
 
+# A null bound to the whole tuple must be refused like a null element, not be
+# reported as an internal error. Reproduces SCYLLADB-7783.
+@pytest.mark.parametrize("relation", ["= ?", "< ?", "<= ?", "> ?", ">= ?", "IN (?)"])
+def test_multi_column_relation_null_bound_tuple(cql, test_keyspace, relation):
+    with new_test_table(cql, test_keyspace, 'a int, b int, c int, primary key (a, b, c)') as table:
+        for stmt in ['SELECT *', 'DELETE']:
+            with pytest.raises(InvalidRequest, match="Invalid null value"):
+                cql.execute(cql.prepare(f'{stmt} FROM {table} WHERE a = 0 AND (b, c) {relation}'), [None])
+
 # This test shows how Scylla handles invalid number of items in one of the tuples of multi-column relation.
 # Reproduces #13217
 # Reproduces #13241
@@ -557,6 +567,25 @@ def test_multi_column_relation_wrong_number_of_items_in_tuple(cql, test_keyspace
             cql.execute(f'SELECT * FROM {table} WHERE a = 0 AND (b, c, d) IN ((1, 2), (2, 1, 4))')
         with pytest.raises(InvalidRequest, match=r'Expected 3 elements in value (for )?tuple( \(b, c, d\))?, but got 5|expects 3 but got 5'):
             cql.execute(f'SELECT * FROM {table} WHERE a = 0 AND (b, c, d) IN ((1, 2, 3, 4, 5), (2, 1, 4))')
+
+# A bound tuple may have fewer elements than its type, which can only be seen
+# when it is bound. The missing elements must not be read, whatever the operator.
+# Cassandra treats them as null, and rejects those with a different message.
+# Reproduces SCYLLADB-7419.
+@pytest.mark.parametrize("relation", ["= ?", "< ?", "<= ?", "> ?", ">= ?", "IN (?)", "IN ?"])
+def test_multi_column_relation_short_bound_tuple(cql, test_keyspace, relation):
+    with new_test_table(cql, test_keyspace, 'a int, b int, c int, d int, primary key (a, b, c, d)') as table:
+        for stmt in [f'SELECT * FROM {table} WHERE a = 0 AND (b, c, d) {relation}',
+                     f'DELETE FROM {table} WHERE a = 0 AND (b, c, d) {relation}']:
+            bound = cql.prepare(stmt).bind([None])
+            for n in range(3):
+                # The driver pads a short tuple with nulls, so serialize it here.
+                value = struct.pack('>ii', 4, 1) * n
+                if relation == "IN ?":
+                    value = struct.pack('>ii', 1, len(value)) + value
+                bound.values = [value]
+                with pytest.raises(InvalidRequest, match=f'Expected 3 elements in value tuple, but got {n}|[nN]ull value'):
+                    cql.execute(bound)
 
 # Test for a bug found while developing the fix for #10357. The bug was that if a regular column was selected
 # but not filtered, it could cause filtering of the static row to fail.
