@@ -111,7 +111,6 @@ std::unique_ptr<sstable_writer::writer_impl> make_sstable_writer(sstable& sst,
         const ::schema& s,
         uint64_t estimated_partitions,
         const sstable_writer_config& cfg,
-        encoding_stats enc_stats,
-        shard_id shard);
+        encoding_stats enc_stats);
 
 } // namespace sstables::parquet

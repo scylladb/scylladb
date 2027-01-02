@@ -444,7 +444,7 @@ SEASTAR_TEST_CASE(statistics_rewrite) {
         auto random_schema = tests::random_schema{tests::random::get_int<uint32_t>(), *random_spec};
         auto schema = random_schema.schema();
 
-        const auto muts = tests::generate_random_mutations(random_schema, 2).get();
+        const auto muts = tests::generate_random_mutations(random_schema, 2, this_shard_id()).get();
         auto sstp = make_sstable_containing(env.make_sstable(schema, sstable::version_types::me), muts).get();
 
         auto toc_path = fmt::to_string(sstp->toc_filename());
@@ -492,7 +492,7 @@ static void do_test_link_with_rewritten_component_size(test_env& env) {
     auto random_schema = tests::random_schema{tests::random::get_int<uint32_t>(), *random_spec};
     auto schema = random_schema.schema();
 
-    const auto muts = tests::generate_random_mutations(random_schema, 10).get();
+    const auto muts = tests::generate_random_mutations(random_schema, 10, this_shard_id()).get();
     auto sst = make_sstable_containing(env.make_sstable(schema, sstable::version_types::me), muts).get();
 
     auto before_size = calculate_actual_on_disk_size(sst).get();
@@ -1290,7 +1290,7 @@ static future<> test_component_digest_persistence(component_type component, ssta
         auto random_schema = tests::random_schema{tests::random::get_int<uint32_t>(), *random_spec};
         auto schema = random_schema.schema();
 
-        const auto muts = tests::generate_random_mutations(random_schema, 2).get();
+        const auto muts = tests::generate_random_mutations(random_schema, 2, this_shard_id()).get();
         auto sst_original = make_sstable_containing(env.make_sstable(schema, version), muts).get();
 
         auto& components = sstables::test(sst_original).get_components();
@@ -1529,7 +1529,7 @@ static future<> test_component_digest_validation(component_type component, sstab
         auto random_schema = tests::random_schema{tests::random::get_int<uint32_t>(), *random_spec};
         auto schema = random_schema.schema();
 
-        const auto muts = tests::generate_random_mutations(random_schema, 2).get();
+        const auto muts = tests::generate_random_mutations(random_schema, 2, this_shard_id()).get();
         auto sst = make_sstable_containing(env.make_sstable(schema, version), muts).get();
 
         auto digest = sst->get_component_digest(component);
@@ -1567,7 +1567,7 @@ SEASTAR_TEST_CASE(test_statistics_rewrite_validates_digest) {
             std::uniform_int_distribution<size_t>(2, 8));
         auto random_schema = tests::random_schema{tests::random::get_int<uint32_t>(), *random_spec};
         auto schema = random_schema.schema();
-        const auto muts = tests::generate_random_mutations(random_schema, 2).get();
+        const auto muts = tests::generate_random_mutations(random_schema, 2, this_shard_id()).get();
         auto sst = make_sstable_containing(env.make_sstable(schema, sstable::version_types::me), muts).get();
         auto dir_path = std::filesystem::path(fmt::to_string(sst->toc_filename())).parent_path().string();
         const auto sketch = sst->read_cardinality_estimator().get();
@@ -1613,7 +1613,7 @@ SEASTAR_TEST_CASE(test_incompatible_features) {
             std::uniform_int_distribution<size_t>(2, 8));
         auto random_schema = tests::random_schema{tests::random::get_int<uint32_t>(), *random_spec};
         auto schema = random_schema.schema();
-        const auto muts = tests::generate_random_mutations(random_schema, 2).get();
+        const auto muts = tests::generate_random_mutations(random_schema, 2, this_shard_id()).get();
 
         for (auto version : writable_sstable_versions) {
             testlog.info("version={}", version);
@@ -1666,7 +1666,8 @@ static void corrupt_every_page(sstring path) {
 SEASTAR_TEST_CASE(test_mu_index_page_checksums) {
     return test_env::do_with_async([] (test_env& env) {
         for (auto compression : {compression_parameters::no_compression(), compression_parameters(compression_parameters::algorithm::lz4)}) {
-            auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            // Single-shard sharder: this shard must own all the fixed keys.
+            auto s = schema_builder(1, "ks", "cf")
                 .with_column("pk", int32_type, column_kind::partition_key)
                 .with_column("ck", int32_type, column_kind::clustering_key)
                 .with_column("v", bytes_type)
