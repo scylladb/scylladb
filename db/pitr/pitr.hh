@@ -132,6 +132,13 @@ future<> create_directory(cql3::query_processor& qp, utils::chunked_vector<mutat
 // location changes while continuous_backup_enabled is true anywhere: a backup
 // that is split between two places can't be restored.
 future<> check_new_location(cql3::query_processor& qp, const std::optional<sstring>& location_value);
+// Should be called before a statement sets continuous_backup_location to
+// `location_value`, or removes it, and before it takes the group0 guard, because
+// it may take seconds. If the location changes, asks all the nodes to upload to
+// the old one what they didn't upload yet: later they would upload it to the new
+// one, where a restore from the old one doesn't look. Returns a warning if some of
+// them didn't, for example because the old location doesn't work.
+future<std::optional<sstring>> upload_to_old_location(cql3::query_processor& qp, const std::optional<sstring>& location_value);
 // Throws exceptions::invalid_request_exception if object_storage_endpoints
 // cannot be set to `endpoints_value`, or removed if it is nullopt, because
 // continuous_backup_location is set and the new list doesn't have its endpoint.

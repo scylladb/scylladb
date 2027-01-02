@@ -276,3 +276,22 @@ def test_saved_after_failure(cql, s3_server):
             assert 'drop_writetime' in json.loads(periods.get()['Body'].read())['periods'][0]
             bucket_objects.delete()
             s3_server.get_resource().Bucket(bucket).delete()
+
+
+# Check that when continuous_backup_location is changed, what wasn't uploaded yet
+# is uploaded to the old location: the last writes of a table whose continuous
+# backup was just disabled, and the change of its history. Nothing about this
+# table is written to the new location.
+def test_last_upload_to_old_location(cql, s3_server):
+    with new_tablets_keyspace(cql) as ks, new_s3_location(cql, s3_server) as old_location:
+        with new_source_table(cql, ks, 'p int PRIMARY KEY', PITR) as table:
+            save(cql, table)
+            assert object_names(s3_server, old_location, 'commitlog/') == []
+            cql.execute(f'INSERT INTO {table} (p) VALUES (1)')
+            cql.execute(f'ALTER TABLE {table} WITH continuous_backup_enabled = false')
+            with new_s3_location(cql, s3_server) as new_location:
+                assert len(object_names(s3_server, old_location, 'commitlog/')) == 1
+                assert 'end_writetime' in saved_periods(s3_server, old_location, table)[0]
+                save(cql, table)
+                for prefix in ['commitlog/', 'keyspaces/', 'schemas/', 'tables/']:
+                    assert object_names(s3_server, new_location, prefix) == []

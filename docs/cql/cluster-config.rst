@@ -544,7 +544,9 @@ node's own value on every node it applies to:
        cluster makes it easier to find the backup of a cluster that was lost. A location whose
        endpoint is not in that list is rejected, and while the location is set, so is removing its
        endpoint from the list. While ``continuous_backup_enabled`` is ``true`` at any scope, the location
-       cannot be changed or removed. The location is stored in a compact form, with the members in this
+       cannot be changed or removed. When it is changed or removed, the nodes first upload to the old
+       location what they still did not upload. This can take a few seconds, and if it fails, the
+       statement returns a warning. The location is stored in a compact form, with the members in this
        order and without an empty ``prefix``.
        In this version it cannot be set for a keyspace or a table, because the commit logs of all
        tables are stored together, and so are their backups.

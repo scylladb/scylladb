@@ -177,6 +177,10 @@ rejected, with an error that says to disable PITR first:
   split between two places. Setting the same location again is allowed. A
   change of what `object_storage_endpoints` says about the endpoint isn't
   refused, because its credentials or address may have to be replaced.
+  When the change is allowed, tables whose PITR just ended may still have writes
+  that weren't uploaded. So the statement first asks all the nodes to [upload
+  them](#uploading-now) to the old location, for up to 8 seconds. If a node is
+  down or fails, the location changes anyway, with a warning.
 * `ALTER KEYSPACE ... WITH durable_writes = false` when a table of the keyspace
   has PITR: `db::pitr::check_new_keyspace()`.
 
@@ -1231,7 +1235,8 @@ many tables. The periods of a table are written as a whole, but there are usuall
 few of them, and those from before the retention period aren't included.
 
 The history is saved only in the current `continuous_backup_location`, with the
-periods that are backed up there.
+periods that are backed up there. What was backed up in an older location was
+saved there before the location [was changed](#checks-while-enabled).
 
 `POST /storage_service/continuous_backup/sync` on the leader also starts a round
 now. The metrics `scylla_pitr_saved_history_*` show if there is a problem.

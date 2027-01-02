@@ -253,7 +253,13 @@ async def test_wrong_location(manager: ScyllaClusterManager, s3_storage: Storage
             await sync(manager, server)
         await cql.run_async(f'ALTER TABLE {table} WITH continuous_backup_enabled = false')
         location['bucket'] = s3_storage.bucket_name
-        await cql.run_async(f"ALTER CLUSTER WITH continuous_backup_location = '{json.dumps(location)}'")
+        # Check that there is a warning about what wasn't uploaded to the old
+        # location.
+        future = cql.execute_async(f"ALTER CLUSTER WITH continuous_backup_location = '{json.dumps(location)}'")
+        await asyncio.to_thread(future.result)
+        [warning] = future.warnings
+        host_id = await manager.get_host_id(server.server_id)
+        assert host_id in warning and 'did not upload to the old continuous_backup_location' in warning
         await cql.run_async(f'ALTER TABLE {table} WITH continuous_backup_enabled = true')
         await write(cql, table, range(10))
         await sync(manager, server)

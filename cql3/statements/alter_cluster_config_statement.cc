@@ -194,6 +194,33 @@ void alter_cluster_config_statement::validate(query_processor& qp, const service
     validate_scope_target_exists(qp, _scope, _dc_name, _rack_name, _node_uuid);
 }
 
+bool alter_cluster_config_statement::needs_guard(query_processor&, service::query_state&) const {
+    // For this option, execute() first does something long, and then takes the
+    // guard itself.
+    return _config_name != db::cluster_config_registry::option_name::continuous_backup_location;
+}
+
+future<::shared_ptr<messages::result_message>> alter_cluster_config_statement::execute(query_processor& qp, service::query_state& state,
+        const query_options& options, std::optional<service::group0_guard> guard) const {
+    if (guard || needs_guard(qp, state)) {
+        co_return co_await schema_altering_statement::execute(qp, state, options, std::move(guard));
+    }
+    if (this_shard_id() != 0) {
+        // Only shard 0 can take the guard, so go there before the upload.
+        co_return qp.bounce_to_shard(0, std::move(const_cast<query_options&>(options).take_cached_pk_function_calls()), false);
+    }
+    const auto warning = co_await db::pitr::upload_to_old_location(qp, _value);
+    auto statement = ::make_shared<alter_cluster_config_statement>(*this);
+    auto result = co_await qp.execute_with_guard([&qp, statement] (service::query_state& state, ::shared_ptr<cql_statement>, const query_options& options,
+            std::optional<service::group0_guard> guard) {
+        return statement->schema_altering_statement::execute(qp, state, options, std::move(guard));
+    }, statement, state, options);
+    if (warning) {
+        result->add_warning(*warning);
+    }
+    co_return result;
+}
+
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_warnings_vec>>
 alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, service::query_state& state, const query_options&, service::group0_batch& mc) const {
     const auto& option = validate_cluster_option(qp, _scope, _config_name, _value);

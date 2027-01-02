@@ -16,7 +16,10 @@
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <seastar/core/abort_on_expiry.hh>
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/lowres_clock.hh>
+#include <seastar/coroutine/parallel_for_each.hh>
 
 #include "auth/permission.hh"
 #include "auth/resource.hh"
@@ -30,13 +33,18 @@
 #include "db/config.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/object_storage_endpoint_param.hh"
+#include "db/pitr/replay.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "exceptions/exceptions.hh"
+#include "gms/gossiper.hh"
+#include "idl/pitr_replay.dist.hh"
+#include "locator/token_metadata.hh"
 #include "schema/schema.hh"
 #include "service/client_state.hh"
 #include "service/paxos/paxos_state.hh"
 #include "service/query_state.hh"
+#include "service/storage_service.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 
@@ -371,6 +379,52 @@ future<> check_new_location(cql3::query_processor& qp, const std::optional<sstri
                 "continuous_backup_location cannot be {} while the table {} is being restored from it",
                 location_value ? "changed" : "removed", *restoring));
     }
+}
+
+// The statement waits for this, and usually the clients give up after 10 seconds.
+static constexpr std::chrono::seconds last_upload_timeout{8};
+
+future<std::optional<sstring>> upload_to_old_location(cql3::query_processor& qp, const std::optional<sstring>& location_value) {
+    const auto configs = co_await read_cluster_configs(qp);
+    const auto old_value = stored_location(configs);
+    if (!old_value || (location_value && *old_value == canonical_location_json(*location_value)) || co_await find_enabled(qp, configs)) {
+        // Nothing changes, or the statement is going to be refused.
+        co_return std::nullopt;
+    }
+    auto& ss = qp.storage_service();
+    std::vector<locator::host_id> hosts;
+    std::vector<std::string> failed;
+    sstring error = "it is down";
+    // Don't keep the token metadata while waiting: a change of the topology waits
+    // until nobody uses the old version.
+    ss.get_token_metadata_ptr()->get_topology().for_each_node([&] (const locator::node& node) {
+        if (node.is_member() && !node.is_excluded()) {
+            if (ss.gossiper().is_alive(node.host_id())) {
+                hosts.push_back(node.host_id());
+            } else {
+                failed.push_back(fmt::to_string(node.host_id()));
+            }
+        }
+    });
+    abort_on_expiry<lowres_clock> timeout(lowres_clock::now() + last_upload_timeout);
+    co_await coroutine::parallel_for_each(hosts, [&] (locator::host_id host) -> future<> {
+        try {
+            co_await ser::pitr_replay_rpc_verbs::send_pitr_archive_commitlog(&ss.messaging(), host, timeout.abort_source());
+        } catch (...) {
+            failed.push_back(fmt::to_string(host));
+            error = timeout.abort_source().abort_requested() ? "it took too long" : printable_error(std::current_exception());
+        }
+    });
+    if (failed.empty()) {
+        co_return std::nullopt;
+    }
+    std::ranges::sort(failed);
+    constexpr size_t max_listed = 3;
+    const auto count = failed.size();
+    failed.resize(std::min(count, max_listed));
+    co_return fmt::format("Node(s) {}{} did not upload to the old continuous_backup_location the last writes of tables whose continuous backup "
+            "ended, so a restore of these tables from there may miss the writes of the last minutes. The reason for the last of these nodes: {}",
+            fmt::join(failed, ", "), count > max_listed ? fmt::format(" and {} more", count - max_listed) : "", error);
 }
 
 future<> check_new_endpoints(cql3::query_processor& qp, const std::optional<sstring>& endpoints_value) {
