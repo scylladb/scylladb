@@ -2846,7 +2846,7 @@ future<> storage_service::raft_decommission() {
             throw std::runtime_error("Cannot decommission the last token-owning node in the cluster");
         }
 
-        auto validation_result = validate_removing_node(_db.local(), locator::host_id(raft_server.id().uuid()));
+        auto validation_result = validate_removing_node(_db.local(), get_token_metadata_ptr(), locator::host_id(raft_server.id().uuid()));
         if (std::holds_alternative<node_validation_failure>(validation_result)) {
             throw std::runtime_error(fmt::format("Decommission failed: node decommission rejected: {}",
                                                  std::get<node_validation_failure>(validation_result).reason));
@@ -2980,7 +2980,7 @@ future<> storage_service::raft_removenode(locator::host_id host_id, locator::hos
             throw std::runtime_error(message);
         }
 
-        auto validation_result = validate_removing_node(_db.local(), host_id);
+        auto validation_result = validate_removing_node(_db.local(), get_token_metadata_ptr(), host_id);
         if (std::holds_alternative<node_validation_failure>(validation_result)) {
             throw std::runtime_error(fmt::format("Removenode failed: node remove rejected: {}",
                                                  std::get<node_validation_failure>(validation_result).reason));
