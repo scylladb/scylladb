@@ -29,6 +29,8 @@ private:
     future<> _done = make_ready_future<>();
     bool _stopped = false;
 
+    void update_load(locator::host_id id, const gms::versioned_value& value);
+
 public:
     load_broadcaster(sharded<replica::database>& db, gms::gossiper& g) : _db(db), _gossiper(g) {
         _gossiper.register_(shared_from_this());
@@ -39,7 +41,7 @@ public:
 
     virtual future<> on_change(gms::inet_address endpoint, locator::host_id id, const gms::application_state_map& states, gms::permit_id pid) override {
         return on_application_state_change(endpoint, id, states, gms::application_state::LOAD, pid, [this] (gms::inet_address endpoint, locator::host_id id, const gms::versioned_value& value, gms::permit_id) {
-            _load_info[id] = value.value().with_linearized([] (std::string_view sv) { return std::stod(std::string(sv)); });
+            update_load(id, value);
             return make_ready_future<>();
         });
     }
@@ -47,7 +49,7 @@ public:
     virtual future<> on_join(gms::inet_address endpoint, locator::host_id id, gms::endpoint_state_ptr ep_state, gms::permit_id pid) override {
         auto* local_value = ep_state->get_application_state_ptr(gms::application_state::LOAD);
         if (local_value) {
-            _load_info[id] = local_value->value().with_linearized([] (std::string_view sv) { return std::stod(std::string(sv)); });
+            update_load(id, *local_value);
         }
         return make_ready_future();
     }

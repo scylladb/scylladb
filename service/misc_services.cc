@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
+#include <cmath>
 #include <seastar/core/sleep.hh>
 #include <seastar/util/defer.hh>
 #include "gms/inet_address.hh"
@@ -69,6 +70,19 @@ double load_meter::get_load() const {
     }
 #endif
     return bytes;
+}
+
+void load_broadcaster::update_load(locator::host_id id, const gms::versioned_value& value) {
+    // The value comes from a peer, and an exception from a gossip listener aborts the node.
+    try {
+        const auto load = value.value().with_linearized([] (std::string_view sv) { return std::stod(std::string(sv)); });
+        if (!std::isfinite(load)) {
+            throw std::invalid_argument("not a finite number");
+        }
+        _load_info[id] = load;
+    } catch (const std::logic_error&) {
+        llogger.warn("Ignoring invalid load {} of {}: {}", value.value(), id, std::current_exception());
+    }
 }
 
 void load_broadcaster::start_broadcasting() {
