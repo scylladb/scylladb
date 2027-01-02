@@ -14,6 +14,7 @@
 #include "db/cluster_config_registry.hh"
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
+#include "cql3/statements/raw/parsed_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/semaphore.hh>
@@ -1851,6 +1852,31 @@ static bool reclassifying_control_connection_needs_user_service_level(
     return driver_sg && driver_sg->active();
 }
 
+// Traces are readable by users who must not see the passwords of others.
+static utils::chunked_string text_to_trace(const cql3::cql_statement& statement, const utils::chunked_string& text) {
+    return statement.may_have_secrets() ? utils::chunked_string(statement.mask_secrets(text.linearize())) : text;
+}
+
+// Records the text of a request whose statement couldn't be prepared.
+static void trace_unprepared_query(const tracing::trace_state_ptr& trace_state, const utils::chunked_string& query, cql3::dialect dialect) noexcept {
+    try {
+        std::unique_ptr<cql3::statements::raw::parsed_statement> parsed;
+        try {
+            parsed = cql3::query_processor::parse_statement(query, dialect);
+        } catch (...) {
+            // The text may have a password in it, and nothing tells where.
+            tracing::add_query(trace_state, utils::chunked_string("<not recorded: the statement can't be parsed>"));
+            return;
+        }
+        // A statement with secrets must be its own raw form, or it is recorded unmasked here.
+        auto* statement = dynamic_cast<const cql3::cql_statement*>(parsed.get());
+        tracing::add_query(trace_state, statement ? text_to_trace(*statement, query) : query);
+    } catch (...) {
+        // The client must get the error of the statement, not this one
+        clogger.debug("Failed to trace the text of a statement: {}", std::current_exception());
+    }
+}
+
 static future<cql_server::process_fn_return_type>
 process_query_internal(service::client_state& client_state, sharded<cql3::query_processor>& qp, request_reader in,
         uint16_t stream, cql_protocol_version_type version,
@@ -1883,7 +1909,6 @@ process_query_internal(service::client_state& client_state, sharded<cql3::query_
 
     if (init_trace && trace_state) {
         tracing::set_page_size(trace_state, options.get_page_size());
-        tracing::add_query(trace_state, query.assume_value());
         tracing::set_common_query_parameters(trace_state, options.get_consistency(),
             options.get_serial_consistency(), options.get_specific_options().timestamp);
 
@@ -1891,9 +1916,20 @@ process_query_internal(service::client_state& client_state, sharded<cql3::query_
     }
 
     tracing::trace(trace_state, "Parsing a statement");
-    auto prepared = qp.local().get_statement(query.assume_value(), client_state, dialect,
-            cql3::query_processor::prepared_for_driver::no,
-            cql3::query_processor::pinned_plan_from_paging_state(options.get_paging_state()));
+    std::unique_ptr<cql3::statements::prepared_statement> prepared;
+    try {
+        prepared = qp.local().get_statement(query.assume_value(), client_state, dialect,
+                cql3::query_processor::prepared_for_driver::no,
+                cql3::query_processor::pinned_plan_from_paging_state(options.get_paging_state()));
+    } catch (...) {
+        if (init_trace && trace_state) {
+            trace_unprepared_query(trace_state, query.assume_value(), dialect);
+        }
+        throw;
+    }
+    if (init_trace && trace_state) {
+        tracing::add_query(trace_state, text_to_trace(*prepared->statement, query.assume_value()));
+    }
     auto& statement = *prepared->statement;
     auto execute_fut = reclassifying_control_connection_needs_user_service_level(statement, query_state)
             ? query_state.get_service_level_controller().with_user_service_level(query_state.get_client_state().user(),
@@ -1924,8 +1960,13 @@ future<std::unique_ptr<cql_server::response>> cql_server::connection::process_pr
     auto query = std::move(query_result).assume_value();
     auto dialect = get_dialect();
 
-    tracing::add_query(trace_state, query);
     tracing::begin(trace_state, "Preparing CQL3 query", client_state.get_client_address());
+    // The text is recorded only when it's known whether the statement can be prepared
+    auto trace_failure = defer([&trace_state, &dialect, query = trace_state ? query : utils::chunked_string()] () noexcept {
+        if (trace_state) {
+            trace_unprepared_query(trace_state, query, dialect);
+        }
+    });
 
     // The statement is prepared on all shards, so client_state has to be passed
     // to the other shards. It must not be passed by reference, because the
@@ -1947,9 +1988,19 @@ future<std::unique_ptr<cql_server::response>> cql_server::connection::process_pr
     // would otherwise make this shard return an id the others don't have.
     auto local_client_state = cs_snapshot.get(&_server._abort_source);
     auto msg = co_await _server._query_processor.local().prepare(std::move(query), local_client_state, dialect);
-    tracing::trace(trace_state, "Done preparing on a local shard - preparing a result. ID is [{}]", seastar::value_of([&msg] {
-        return messages::result_message::prepared::cql::get_id(msg);
-    }));
+    trace_failure.cancel();
+    if (trace_state) {
+        const auto& statement = *msg->get_prepared()->statement;
+        tracing::add_query(trace_state, text_to_trace(statement, statement.raw_cql_statement));
+    }
+    if (trace_state && msg->get_prepared()->statement->may_have_secrets()) {
+        // The ID is an unsalted hash of the text, so a password could be guessed from it.
+        tracing::trace(trace_state, "Done preparing on a local shard - preparing a result");
+    } else {
+        tracing::trace(trace_state, "Done preparing on a local shard - preparing a result. ID is [{}]", seastar::value_of([&msg] {
+            return messages::result_message::prepared::cql::get_id(msg);
+        }));
+    }
     cql_metadata_id_wrapper metadata_id = is_metadata_id_supported(client_state)
         ? cql_metadata_id_wrapper(msg->get_metadata_id())
         : cql_metadata_id_wrapper();
@@ -2114,13 +2165,16 @@ process_execute_internal(service::client_state& client_state, sharded<cql3::quer
 
     if (init_trace && trace_state) {
         tracing::set_page_size(trace_state, options.get_page_size());
-        tracing::add_query(trace_state, prepared->statement->raw_cql_statement);
+        tracing::add_query(trace_state, text_to_trace(*prepared->statement, prepared->statement->raw_cql_statement));
         tracing::add_prepared_statement(trace_state, prepared);
         tracing::set_common_query_parameters(trace_state, options.get_consistency(),
             options.get_serial_consistency(), options.get_specific_options().timestamp);
 
-        tracing::begin(trace_state, seastar::value_of([&id] { return seastar::format("Execute CQL3 prepared query [{}]", id); }),
-                client_state.get_client_address());
+        tracing::begin(trace_state, seastar::value_of([&id, &prepared] {
+            // The ID is an unsalted hash of the text, so a password could be guessed from it.
+            return prepared->statement->may_have_secrets() ? sstring("Execute CQL3 prepared query")
+                    : seastar::format("Execute CQL3 prepared query [{}]", id);
+        }), client_state.get_client_address());
     }
 
     auto stmt = prepared->statement;
@@ -2216,7 +2270,7 @@ process_batch_internal(service::client_state& client_state, sharded<cql3::query_
                     cql3::query_processor::prepared_for_driver::no);
             ps = stmt_ptr->checked_weak_from_this();
             if (init_trace && trace_state) {
-                tracing::add_query(trace_state, query.assume_value());
+                tracing::add_query(trace_state, text_to_trace(*ps->statement, query.assume_value()));
             }
             break;
         }
@@ -2240,7 +2294,7 @@ process_batch_internal(service::client_state& client_state, sharded<cql3::query_
                 needs_authorization = pending_authorization_entries.emplace(std::move(cache_key), ps->checked_weak_from_this()).second;
             }
             if (init_trace && trace_state) {
-                tracing::add_query(trace_state, ps->statement->raw_cql_statement);
+                tracing::add_query(trace_state, text_to_trace(*ps->statement, ps->statement->raw_cql_statement));
             }
             break;
         }

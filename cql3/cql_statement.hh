@@ -171,9 +171,13 @@ public:
     bool may_use_token_aware_routing() const { return _may_use_token_aware_routing; }
 
     // Returns the statement's CQL text with its credentials, if any, replaced
-    // by '***'. The audit log records the result, and so does the warning
-    // about a group0 guard conflict.
+    // by '***'. The audit log and tracing record the result, and so does the
+    // warning about a group0 guard conflict.
     virtual sstring mask_secrets(sstring text) const { return text; }
+
+    // Whether mask_secrets() can change the text, so that callers can avoid
+    // linearizing the text of other statements. Override the two together.
+    virtual bool may_have_secrets() const { return false; }
 };
 
 }

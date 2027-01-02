@@ -147,7 +147,7 @@ Traces are created in the context of a **tracing session**. For instance, if we 
 * ``client``:  address of the client that sent this query.
 * ``coordinator``: address of the coordinator node that received this query from the client.
 * ``duration``:  the total duration of this tracing session in microseconds
-* ``parameters``: this map contains string pairs that describe the query. This may include *query string* or *consistency level*.
+* ``parameters``: this map contains string pairs that describe the query. This may include *query string* or *consistency level*. The password in a ``CREATE`` or ``ALTER`` statement for a ``ROLE`` or ``USER`` is replaced with ``'***'``. The text of a statement which can't be parsed is not recorded, and a placeholder says so.
 * ``request``: a short string describing the current query, like "Execute CQL3 query".
 * ``request_size``: size of the request.
 * ``response_size``: size of the response.
