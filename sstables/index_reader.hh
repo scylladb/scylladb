@@ -114,7 +114,8 @@ public:
         _max_promoted_index_entry_plus_one = 0;
         _key_storage_size = 0;
         _parsed_entries.clear();
-        _parsed_entries.reserve(size);
+        // The size comes from min_index_interval, which can be far above the number of entries.
+        _parsed_entries.reserve(std::min<uint64_t>(size, 1024));
     }
 };
 
@@ -461,7 +462,7 @@ class index_reader final : public abstract_index_reader {
                             begin, end - begin, _sstable->get_column_translation(), _abort, _trace_state);
     }
 
-    future<> advance_context(index_bound& bound, uint64_t begin, uint64_t end, int quantity) {
+    future<> advance_context(index_bound& bound, uint64_t begin, uint64_t end, uint64_t quantity) {
         SCYLLA_ASSERT(!bound.context || !_single_page_read);
         if (!bound.context) {
             bound.consumer = std::make_unique<index_consumer>(_region, _sstable->get_schema());
