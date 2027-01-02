@@ -9,6 +9,7 @@
 #
 
 import argparse
+import hmac
 import os
 import subprocess
 import tarfile
@@ -75,25 +76,27 @@ SCYLLA_DIR='scylla-package'
 def reloc_add(ar, name, arcname=None):
     ar.add(name, arcname="{}/{}".format(SCYLLA_DIR, arcname if arcname else name))
 
-def fipshmac(f):
-    DIRECTORY='build'
-    bn = os.path.basename(f)
-    subprocess.run(['fipshmac', '-d', DIRECTORY, f], check=True)
-    return f'{DIRECTORY}/{bn}.hmac'
+def write_fips_hmac(f):
+    # HMAC-SHA256 with libkcapi's fixed, public fipscheck key: an integrity checksum, not a secret.
+    # Not done by running fipshmac, which needs AF_ALG; hardened kernels refuse it.
+    out = f'build/{os.path.basename(f)}.hmac'
+    with open(f, 'rb') as lib, open(out, 'w') as o:
+        o.write(hmac.new(b'orboDeJITITejsirpADONivirpUkvarP', lib.read(), 'sha256').hexdigest() + '\n')
+    return out
 
 def fix_hmac(ar, binpath, targetpath, patched_binary):
     bn = os.path.basename(binpath)
     dn = os.path.dirname(binpath)
     targetpath_bn = os.path.basename(targetpath)
     targetpath_dn = os.path.dirname(targetpath)
-    hmac = f'{dn}/.{bn}.hmac'
-    if os.path.exists(hmac):
-        hmac = fipshmac(patched_binary)
+    hmac_file = f'{dn}/.{bn}.hmac'
+    if os.path.exists(hmac_file):
+        hmac_file = write_fips_hmac(patched_binary)
         hmac_arcname = f'{targetpath_dn}/.{targetpath_bn}.hmac'
-        ar.reloc_add(hmac, arcname=hmac_arcname)
+        ar.reloc_add(hmac_file, arcname=hmac_arcname)
     fc_hmac = f'{dn}/fipscheck/{bn}.hmac'
     if os.path.exists(fc_hmac):
-        fc_hmac = fipshmac(patched_binary)
+        fc_hmac = write_fips_hmac(patched_binary)
         fc_hmac_arcname = f'{targetpath_dn}/fipscheck/{targetpath_bn}.hmac'
         ar.reloc_add(fc_hmac, arcname=fc_hmac_arcname)
 
