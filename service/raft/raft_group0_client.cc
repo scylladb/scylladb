@@ -170,6 +170,14 @@ static api::timestamp_type group0_clock_now() {
             std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+utils::observer<table_change> raft_group0_client::observe_table_changes(std::function<void(table_change)> callback) {
+    return _table_changed.observe(std::move(callback));
+}
+
+void raft_group0_client::notify_table_changed(table_change change) const {
+    _table_changed(change);
+}
+
 future<> raft_group0_client::add_entry(group0_command group0_cmd, group0_guard guard, seastar::abort_source& as,
         std::optional<raft_timeout> timeout)
 {

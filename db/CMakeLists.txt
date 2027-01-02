@@ -53,6 +53,7 @@ target_sources(db
     pitr/archiver.cc
     pitr/backup_period.cc
     pitr/base_cut.cc
+    pitr/changed_keyspaces.cc
     pitr/pitr.cc
     pitr/repair.cc
     pitr/replay.cc
