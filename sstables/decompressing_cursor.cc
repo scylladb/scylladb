@@ -85,6 +85,11 @@ public:
         if (!_input) {
             _input.emplace(co_await _open_source());
         }
+        // The underlying stream aborts if it is asked to skip past its end.
+        if (chunk_start > _compressed_file_length) {
+            throw_malformed_sstable_exception(
+                    format("compressed chunk at file offset {} starts past the compressed file length {}", chunk_start, _compressed_file_length));
+        }
         if (_input_pos != chunk_start) {
             co_await _input->skip(chunk_start - _input_pos);
             _input_pos = chunk_start;
