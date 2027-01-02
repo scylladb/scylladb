@@ -702,6 +702,27 @@ BOOST_AUTO_TEST_CASE(test_vector_rejects_truncated_variable_element_length) {
     BOOST_REQUIRE_THROW(t->validate(from_hex("80")), exceptions::invalid_request_exception);
 }
 
+BOOST_AUTO_TEST_CASE(test_vector_empty_variable_length_elements) {
+    for (const data_value& value : {data_value(sstring("a")), data_value(bytes("a")), data_value(utils::multiprecision_int(-1)), data_value(int16_t(-1))}) {
+        auto t = vector_type_impl::get_instance(value.type(), 2);
+        const bytes empty;
+        const bytes nonempty = value.serialize_nonnull();
+
+        std::vector<bytes> vectors;
+        for (const auto& elements : {std::vector{empty, empty}, std::vector{empty, nonempty}, std::vector{nonempty, empty}, std::vector{nonempty, nonempty}}) {
+            vectors.push_back(vector_type_impl::build_value(elements, value.type()->value_length_if_fixed()));
+        }
+        for (size_t i = 0; i < vectors.size(); ++i) {
+            t->validate(vectors[i]);
+            BOOST_REQUIRE(t->decompose(t->deserialize(vectors[i])) == vectors[i]);
+            for (size_t j = 0; j < vectors.size(); ++j) {
+                BOOST_REQUIRE(t->compare(vectors[i], vectors[j]) == (i <=> j));
+                BOOST_REQUIRE_EQUAL(t->equal(vectors[i], vectors[j]), i == j);
+            }
+        }
+    }
+}
+
 void test_validation_fails(const shared_ptr<const abstract_type>& type, bytes_view v)
 {
     try {

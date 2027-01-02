@@ -1157,8 +1157,13 @@ static void decode_vector(const vector_type_impl& type, managed_bytes_view& comp
         // For variable-length element types, decode every component into a temporary buffer, serialize
         // its size as an unsigned vint, and write both the size and the component to the output stream.
         bytes_ostream decoded_value;
-        while (read_simple_native<uint8_t>(comparable_bytes_view) == NEXT_COMPONENT) {
-            from_comparable_bytes(element_type, comparable_bytes_view, decoded_value);
+        while (true) {
+            const auto marker = read_simple_native<uint8_t>(comparable_bytes_view);
+            if (marker == NEXT_COMPONENT) {
+                from_comparable_bytes(element_type, comparable_bytes_view, decoded_value);
+            } else if (marker != NEXT_COMPONENT_EMPTY) {
+                break;
+            }
             const auto decoded_size = decoded_value.size();
             std::array<int8_t, max_vint_length> serialized_decoded_size;
             unsigned_vint::serialize(decoded_size, serialized_decoded_size.data());

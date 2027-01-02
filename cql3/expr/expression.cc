@@ -1790,13 +1790,19 @@ static cql3::raw_value evaluate_list(const collection_constructor& collection,
 static cql3::raw_value evaluate_vector(const collection_constructor& vector, const evaluation_inputs& inputs) {
     std::vector<managed_bytes> vector_elements;
     vector_elements.reserve(vector.elements.size());
+    const auto& element_type = *static_cast<const vector_type_impl&>(vector.type->without_reversed()).get_elements_type();
+    const auto fixed_length = element_type.value_length_if_fixed();
 
     for (const expression& element : vector.elements) {
         cql3::raw_value elem_val = evaluate(element, inputs);
         if (elem_val.is_null()) {
             throw exceptions::invalid_request_exception("null is not supported inside vectors");
         }
-        vector_elements.emplace_back(std::move(elem_val).to_managed_bytes());
+        auto& elem_bytes = vector_elements.emplace_back(std::move(elem_val).to_managed_bytes());
+        // These are stored without their length, so an empty one can't be told apart.
+        if (fixed_length && elem_bytes.size() != *fixed_length) {
+            throw exceptions::invalid_request_exception(format("Empty values of type {} are not supported inside vectors", element_type.cql3_type_name()));
+        }
     }
 
     managed_bytes vector_bytes = vector_type_impl::build_value_fragmented(std::move(vector_elements), vector.type->value_length_if_fixed());

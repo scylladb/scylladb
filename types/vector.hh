@@ -157,13 +157,10 @@ View read_vector_element_fixed(View& v, size_t element_size) {
 }
 
 // Read a vector element with variable-length encoding (vint-prefixed size).
+// A size of 0 is an empty value, like '', and not a null, which can't be written.
 template <FragmentedView View>
 View read_vector_element_variable(View& v) {
     const auto element_size = read_unsigned_vint(v, "a vector element length");
-
-    if (element_size == 0) {
-        throw exceptions::invalid_request_exception("null/unset is not supported inside vectors");
-    }
 
     if ((size_t)element_size > v.size_bytes()) {
         throw exceptions::invalid_request_exception("Not enough bytes to read a vector element");
