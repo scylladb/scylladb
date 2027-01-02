@@ -656,6 +656,10 @@ struct from_lua_visitor {
     }
 
     data_value operator()(const set_type_impl& t) {
+        if (!lua_istable(l, -1)) {
+            throw exceptions::invalid_request_exception("value is not a table");
+        }
+
         std::vector<data_value> elements;
         const data_type& element_type = t.get_elements_type();
         lua_pushnil(l);
@@ -674,6 +678,10 @@ struct from_lua_visitor {
     }
 
     data_value operator()(const map_type_impl& t) {
+        if (!lua_istable(l, -1)) {
+            throw exceptions::invalid_request_exception("value is not a table");
+        }
+
         const data_type& key_type = t.get_keys_type();
         const data_type& value_type = t.get_values_type();
         using map_pair = std::pair<data_value, data_value>;
@@ -786,6 +794,10 @@ struct from_lua_visitor {
     }
 
     data_value operator()(const user_type_impl& t) {
+        if (!lua_istable(l, -1)) {
+            throw exceptions::invalid_request_exception("value is not a table");
+        }
+
         size_t num_fields = t.field_types().size();
 
         std::unordered_map<sstring, std::pair<unsigned, data_type>> field_types;
