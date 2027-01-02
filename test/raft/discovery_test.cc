@@ -101,3 +101,40 @@ BOOST_AUTO_TEST_CASE(test_discovery_fullmesh) {
 
     BOOST_CHECK(d1.is_leader() ^ d2.is_leader() ^ d3.is_leader());
 }
+
+// Peer lists come from other nodes, so conflicting IDs must be an error, not an abort.
+// Reproduces SCYLLADB-7329.
+BOOST_AUTO_TEST_CASE(test_conflicting_peer_ids) {
+    const auto ip1 = gms::inet_address("192.168.1.1");
+    const auto ip2 = gms::inet_address("192.168.1.2");
+    const auto ip3 = gms::inet_address("192.168.1.3");
+    // The largest ID, so that d can't become the leader.
+    const discovery_peer self = {raft::server_id{utils::UUID(-1, -1)}, ip1};
+    const discovery_peer peer2 = {id(), ip2};
+    const discovery_peer other2 = {id(), ip2};
+    const discovery_peer peer3 = {id(), ip3};
+    const discovery_peer other3 = {id(), ip3};
+
+    discovery d(self, {{raft::server_id{}, ip2}});
+    BOOST_REQUIRE(d.request({peer2}));
+
+    // A conflict with a known ID, and one within a single list.
+    BOOST_CHECK_THROW(d.request({peer3, other2}), std::runtime_error);
+    BOOST_CHECK_THROW(d.response(peer2, {other2}), std::runtime_error);
+    BOOST_CHECK_THROW(d.request({peer3, other3}), std::runtime_error);
+
+    // The rejected lists left no trace.
+    BOOST_CHECK_EQUAL(d.get_peer_list().size(), 2u);
+    BOOST_CHECK(!d.is_leader());
+
+    // The rejected response doesn't count: peer2 is still sent the peer list, not asked who leads.
+    d.tick();
+    d.tick();
+    const auto requests = std::get<discovery::request_list>(d.tick());
+    BOOST_REQUIRE_EQUAL(requests.size(), 1u);
+    BOOST_CHECK(!requests.front().second.empty());
+
+    // A peer with an unknown ID and repeated entries are fine.
+    BOOST_CHECK(d.request({{raft::server_id{}, ip2}, peer2, peer3, peer3}));
+    BOOST_CHECK_EQUAL(d.get_peer_list().size(), 3u);
+}
