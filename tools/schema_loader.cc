@@ -314,14 +314,14 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
         } catch (replica::no_such_keyspace&) {
             // fall-though to below
         }
-        auto raw_statement = cql3::query_processor::parse_statement(
-                fmt::format("CREATE KEYSPACE {} WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': '1'}}", name),
-                cql3::dialect{});
-        auto prepared_statement = raw_statement->prepare(db, cql_stats, cql3::default_cql_config);
-        auto* statement = prepared_statement->statement.get();
-        auto p = dynamic_cast<cql3::statements::create_keyspace_statement*>(statement);
-        SCYLLA_ASSERT(p);
-        real_db.keyspaces.emplace_back(p->get_keyspace_metadata(*token_metadata.local().get(), feature_service, cfg));
+        // With tablets, because otherwise some options of tables aren't allowed.
+        real_db.keyspaces.emplace_back(make_lw_shared<keyspace_metadata>(
+                name,
+                "org.apache.cassandra.locator.SimpleStrategy",
+                locator::replication_strategy_config_options{{"replication_factor", "1"}},
+                0,
+                std::nullopt,
+                true));
         return db.find_keyspace(name);
     };
 
@@ -406,8 +406,11 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
             }
             it->schema = std::move(new_base_schema);
             it->secondary_idx_man.reload();
-            auto view = p->create_view_for_index(it->schema, index, db);
-            real_db.tables.emplace_back(dd_impl, dd_impl.unwrap(ks), without_default_tombstone_gc(view, *p->view_properties().properties()), true);
+            // A vector index, for example, has no view.
+            if (db::schema_tables::view_should_exist(index)) {
+                auto view = p->create_view_for_index(it->schema, index, db);
+                real_db.tables.emplace_back(dd_impl, dd_impl.unwrap(ks), without_default_tombstone_gc(view, *p->view_properties().properties()), true);
+            }
         } else if (auto p = dynamic_cast<cql3::statements::modification_statement*>(statement);
                 p && (p->type.is_insert() || p->type.is_update())) {
             auto schema = db::schema_tables::dropped_columns();
@@ -445,6 +448,13 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
             // statements: a dropped column is described as ALTER TABLE ... DROP ... USING TIMESTAMP
             // (followed by ALTER TABLE ... ADD when the column was re-added). Apply them here so the
             // reconstructed schema matches the sstables, keeping data of dropped columns readable.
+            //
+            // If a table has CDC or a vector index, DESCRIBE TABLE also prints the options of
+            // its CDC log, as an ALTER TABLE, but not the log itself. Ignore them.
+            if (const auto& name = p->column_family(); cdc::is_log_name(name) && !db.has_schema(p->keyspace(), name)
+                    && db.has_schema(p->keyspace(), cdc::base_name(name))) {
+                continue;
+            }
             auto [new_schema, _] = p->prepare_schema_update(db, cql3::query_options::DEFAULT);
             auto it = std::find_if(real_db.tables.begin(), real_db.tables.end(), [&] (const table& t) {
                 return t.schema->ks_name() == new_schema->ks_name() && t.schema->cf_name() == new_schema->cf_name();

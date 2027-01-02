@@ -35,6 +35,7 @@ import yaml
 
 from test import llvm_profile_env
 from test.pylib.object_storage import s3_server
+from test.pylib.skip_types import skip_env
 from test.pylib.sstable_files import glob_data_files, is_data_file, sstable_prefix
 
 
@@ -434,15 +435,41 @@ def test_scylla_sstable_dump_data(request, cql, test_keyspace, scylla_path, scyl
 # Its tombstone_gc mode is 'repair', which the tool refused.
 # Reproduces SCYLLADB-4188.
 def test_scylla_sstable_described_schema(cql, test_keyspace, scylla_path, scylla_data_dir):
+    check_described_schema(cql, test_keyspace, scylla_path, scylla_data_dir, 'p int PRIMARY KEY, v int')
+
+
+# The same for what a table can have only in a keyspace with tablets: the option
+# `tablets`, and a vector index. The tool doesn't know that the keyspace has
+# tablets, because the description of a table doesn't say this.
+@pytest.mark.parametrize('options,index,expected', [
+    (" WITH tablets = {'min_tablet_count': '4'}", None, 'min_tablet_count'),
+    ('', "(vec) USING 'vector_index'", 'CREATE CUSTOM INDEX')], ids=['option', 'vector index'])
+def test_scylla_sstable_described_schema_with_tablets(cql, test_keyspace_tablets, scylla_path, scylla_data_dir, options, index, expected):
+    if test_keyspace_tablets is None:
+        skip_env('this Scylla does not support tablets')
+    check_described_schema(cql, test_keyspace_tablets, scylla_path, scylla_data_dir, 'p int PRIMARY KEY, v int, vec vector<float, 3>', options, index, expected)
+
+
+# The same for a table with CDC. Its description also has an ALTER TABLE of its
+# CDC log, which isn't in the file.
+def test_scylla_sstable_described_schema_with_cdc(cql, test_keyspace, scylla_path, scylla_data_dir):
+    check_described_schema(cql, test_keyspace, scylla_path, scylla_data_dir, 'p int PRIMARY KEY, v int', " WITH cdc = {'enabled': true}",
+                           expected='_scylla_cdc_log')
+
+
+def check_described_schema(cql, keyspace, scylla_path, scylla_data_dir, columns, options='', index=None, expected=''):
     def described_table(cql, keyspace):
         table = util.unique_name()
-        cql.execute(f'CREATE TABLE {keyspace}.{table} (p int PRIMARY KEY, v int)')
+        cql.execute(f'CREATE TABLE {keyspace}.{table} ({columns}){options}')
+        if index:
+            cql.execute(f'CREATE CUSTOM INDEX ON {keyspace}.{table} {index}')
         cql.execute(f'INSERT INTO {keyspace}.{table} (p, v) VALUES (1, 2345)')
         nodetool.flush(cql, f'{keyspace}.{table}')
         return table, ''.join(row.create_statement.rstrip().rstrip(';') + ';\n' for row in cql.execute(f'DESCRIBE TABLE {keyspace}.{table} WITH INTERNALS'))
-    with scylla_sstable(described_table, cql, test_keyspace, scylla_data_dir) as (_, schema_file, sstables):
+    with scylla_sstable(described_table, cql, keyspace, scylla_data_dir) as (_, schema_file, sstables):
         with open(schema_file) as f:
-            assert "'mode': 'repair'" in f.read()
+            schema = f.read()
+            assert "'mode': 'repair'" in schema and expected in schema
         out = subprocess.check_output([scylla_path, 'sstable', 'dump-data', '--schema-file', schema_file] + sstables, text=True)
         assert '2345' in out
 
